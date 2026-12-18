@@ -1,0 +1,249 @@
+"""Comprehensive unit and integration tests for IO Multi-Platform Agent."""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from io_agent.agent import IOAgent
+from io_agent.config import IOConfig
+from io_agent.fileshare import FileShareServer, _safe_resolve
+from io_agent.firebase_client import decode_document, encode_document
+from io_agent.icons import create_io_icon
+from io_agent.ipc import IPCClient, IPCServer
+from io_agent.metrics import collect_system_resources, detect_platform_label, format_duration
+from io_agent.sound import ensure_chime_wav
+
+
+class FakeFirestore:
+    """In-memory mock of FirestoreClient for fast deterministic testing."""
+
+    def __init__(self) -> None:
+        self.collections: Dict[str, Dict[str, Dict[str, Any]]] = {}
+
+    def set_document(
+        self,
+        collection: str,
+        doc_id: str,
+        data: Dict[str, Any],
+        merge: bool = False,
+    ) -> Dict[str, Any]:
+        col = self.collections.setdefault(collection, {})
+        if merge and doc_id in col:
+            col[doc_id].update(data)
+        else:
+            col[doc_id] = dict(data)
+        out = dict(col[doc_id])
+        out["_doc_id"] = doc_id
+        return out
+
+    def add_document(
+        self,
+        collection: str,
+        data: Dict[str, Any],
+        doc_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        did = doc_id or f"auto_{len(self.collections.get(collection, {})) + 1}"
+        return self.set_document(collection, did, data)
+
+    def get_document(self, collection: str, doc_id: str) -> Optional[Dict[str, Any]]:
+        doc = self.collections.get(collection, {}).get(doc_id)
+        if doc is None:
+            return None
+        out = dict(doc)
+        out["_doc_id"] = doc_id
+        return out
+
+    def list_documents(self, collection: str, page_size: int = 100) -> List[Dict[str, Any]]:
+        out = []
+        for did, doc in self.collections.get(collection, {}).items():
+            item = dict(doc)
+            item["_doc_id"] = did
+            out.append(item)
+        return out
+
+
+class TestIOModule(unittest.TestCase):
+    def test_firestore_codec_roundtrip(self) -> None:
+        sample = {
+            "device_name": "Lab-PiZeroW",
+            "online": True,
+            "last_seen_ts": 1766000000,
+            "resources": {
+                "cpu_percent": 23.5,
+                "ram_used_gb": 0.21,
+                "tags": ["rpi", "armv6"],
+                "nothing": None,
+            },
+        }
+        encoded = encode_document(sample)
+        decoded = decode_document(
+            {"name": "projects/io-agent-8ecf5/databases/(default)/documents/io_devices/abc", **encoded}
+        )
+        self.assertEqual(decoded["_doc_id"], "abc")
+        self.assertEqual(decoded["device_name"], "Lab-PiZeroW")
+        self.assertIs(decoded["online"], True)
+        self.assertEqual(decoded["last_seen_ts"], 1766000000)
+        self.assertAlmostEqual(decoded["resources"]["cpu_percent"], 23.5)
+        self.assertEqual(decoded["resources"]["tags"], ["rpi", "armv6"])
+        self.assertIsNone(decoded["resources"]["nothing"])
+
+    def test_config_save_and_load(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            share_dir = Path(tmp) / "share"
+            cfg = IOConfig(
+                device_id="dev123",
+                device_name="Office-MacARM",
+                file_share_dir=str(share_dir),
+                sound_enabled=False,
+            )
+            cfg.save(cfg_path)
+            loaded = IOConfig.load(cfg_path)
+            self.assertEqual(loaded.device_id, "dev123")
+            self.assertEqual(loaded.device_name, "Office-MacARM")
+            self.assertFalse(loaded.sound_enabled)
+            self.assertTrue(share_dir.exists())
+
+    def test_metrics_and_platform(self) -> None:
+        plat = detect_platform_label()
+        self.assertIn("os_name", plat)
+        self.assertIn("os_badge", plat)
+        self.assertIn("arch", plat)
+        res = collect_system_resources()
+        for key in ("cpu_percent", "ram_percent", "disk_percent", "uptime_str"):
+            self.assertIn(key, res)
+        self.assertEqual(format_duration(90061), "1d 1h 1m")
+
+    def test_chime_wav_generation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = ensure_chime_wav(Path(tmp) / "test_chime.wav")
+            self.assertTrue(wav.exists())
+            self.assertGreater(wav.stat().st_size, 2000)
+
+    def test_file_share_server_and_path_traversal_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "hello.txt").write_text("hello from IO!", encoding="utf-8")
+            self.assertIsNone(_safe_resolve(root, "/../../etc/passwd"))
+            self.assertEqual(_safe_resolve(root, "/hello.txt"), (root / "hello.txt").resolve())
+
+            srv = FileShareServer(str(root), device_name="Test-IO", port=18787)
+            port = srv.start()
+            self.assertGreater(port, 0)
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=3) as resp:
+                    html_page = resp.read().decode("utf-8")
+                    self.assertIn("Test-IO", html_page)
+                    self.assertIn("hello.txt", html_page)
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/hello.txt", timeout=3) as resp:
+                    self.assertEqual(resp.read().decode("utf-8"), "hello from IO!")
+            finally:
+                srv.stop()
+
+    def test_ipc_roundtrip_and_auth(self) -> None:
+        def handler(path: str, body: Dict[str, Any]) -> Dict[str, Any]:
+            return {"path": path, "echo": body}
+
+        srv = IPCServer(handler)
+        port = srv.start()
+        try:
+            client = IPCClient(port, srv.token)
+            res = client.post("/ping", {"msg": "ok"})
+            self.assertEqual(res["path"], "/ping")
+            self.assertEqual(res["echo"]["msg"], "ok")
+
+            # Wrong token must be rejected
+            bad_client = IPCClient(port, "wrong-token")
+            with self.assertRaises(Exception):
+                bad_client.get("/ping")
+        finally:
+            srv.stop()
+
+    def test_agent_presence_messaging_and_alerts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["IO_AGENT_HOME"] = tmp
+            fake_db = FakeFirestore()
+            cfg = IOConfig(
+                device_id="win11_dev",
+                device_name="Workstation-Win11",
+                file_share_enabled=False,
+                sound_enabled=False,
+            )
+            agent = IOAgent(config=cfg, firestore=fake_db)
+            self.assertTrue(agent.publish_heartbeat())
+            agent.sync_once()
+
+            snap = agent.get_snapshot()
+            self.assertTrue(snap["firebase_connected"])
+            self.assertEqual(snap["online_count"], 1)
+            self.assertEqual(agent.get_tray_state(), "online")
+
+            # Simulate a peer Raspberry Pi Zero W coming online & sending a broadcast
+            now = int(time.time())
+            fake_db.set_document(
+                "io_devices",
+                "pi_zero_w",
+                {
+                    "device_id": "pi_zero_w",
+                    "device_name": "LivingRoom-PiZeroW",
+                    "os_name": "RPi Zero W",
+                    "os_badge": "RPi",
+                    "online": True,
+                    "online_since_ts": now,
+                    "online_since_str": "2026-12-18 11:45:00",
+                    "last_seen_ts": now,
+                    "last_seen_str": "2026-12-18 11:45:00",
+                    "resources": {"cpu_percent": 18.0, "ram_percent": 42.0},
+                },
+            )
+            fake_db.set_document(
+                "io_messages",
+                "msg_from_pi",
+                {
+                    "message_id": "msg_from_pi",
+                    "from_device_id": "pi_zero_w",
+                    "from_device_name": "LivingRoom-PiZeroW",
+                    "to_device_id": "ALL",
+                    "to_device_name": "ALL Devices",
+                    "text": "Hello from Pi Zero W!",
+                    "timestamp": now,
+                    "time_str": "2026-12-18 11:45:01",
+                },
+            )
+
+            agent.sync_once()
+            snap2 = agent.get_snapshot(consume_toasts=True)
+            self.assertEqual(snap2["online_count"], 2)
+            # Both new peer online + broadcast message should trigger alert state
+            self.assertGreaterEqual(snap2["unread_count"], 2)
+            self.assertEqual(agent.get_tray_state(), "alert")
+            self.assertTrue(any("Hello from Pi Zero W!" in t["body"] for t in snap2["toasts"]))
+
+            # Clearing unread restores calm green online color
+            agent.clear_unread()
+            self.assertEqual(agent.get_tray_state(), "online")
+
+            # Send a direct reply back to the Pi
+            send_res = agent.send_message("Got it!", "pi_zero_w", "LivingRoom-PiZeroW")
+            self.assertTrue(send_res["ok"])
+            # Send a preset restart command to the Pi
+            cmd_res = agent.send_preset_command("restart", "pi_zero_w", "LivingRoom-PiZeroW")
+            self.assertTrue(cmd_res["ok"])
+            self.assertIn("LivingRoom-PiZeroW", cmd_res["sent_to"])
+
+            # Verify icon generation if Pillow is installed
+            img = create_io_icon("alert", size=64, unread_dot=True)
+            if img is not None:
+                self.assertEqual(img.size, (64, 64))
+
+
+if __name__ == "__main__":
+    unittest.main()

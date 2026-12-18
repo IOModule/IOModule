@@ -1,0 +1,13 @@
+"""Version and repository constants for IO Agent."""
+
+APP_NAME = "IO"
+__version__ = "1.0.0"
+
+GITHUB_OWNER = "IOModule"
+GITHUB_REPO_NAME = "IOModule"
+GITHUB_REPO = f"{GITHUB_OWNER}/{GITHUB_REPO_NAME}"
+GITHUB_URL = f"https://github.com/{GITHUB_REPO}"
+DEFAULT_FILE_SHARE_PORT = 8787
+HEARTBEAT_INTERVAL_SEC = 10
+POLL_INTERVAL_SEC = 3
+ONLINE_TIMEOUT_SEC = 40

@@ -1,0 +1,244 @@
+"""System tray / menu bar controller placing 'IO' near the clock.
+
+Runs on the main thread (required by macOS Cocoa and recommended on Windows/Linux)
+and coordinates with the separate Tkinter UI process over authenticated localhost
+IPC so notifications and the IO dashboard open instantaneously with zero GUI
+thread conflicts across all supported operating systems.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import platform
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Optional
+
+from .agent import IOAgent, setup_logging
+from .commands import open_local_folder
+from .config import IOConfig, get_data_dir
+from .icons import create_io_icon
+from .version import APP_NAME
+
+try:
+    import pystray  # type: ignore
+except ImportError:
+    pystray = None
+
+logger = logging.getLogger("io_agent.tray")
+
+
+def _has_gui_display() -> bool:
+    system = platform.system()
+    if system in ("Windows", "Darwin"):
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+class IOTrayRunner:
+    """Hosts the IOAgent daemon, color-changing 'IO' tray icon, and UI helper process."""
+
+    def __init__(self, config: Optional[IOConfig] = None, headless: bool = False) -> None:
+        self.config = config or IOConfig.load()
+        self.headless = headless or (not _has_gui_display()) or (pystray is None)
+        self.agent = IOAgent(
+            config=self.config,
+            on_state_change=self._on_agent_state_change,
+            on_quit_requested=self.quit,
+        )
+        self._icon = None
+        self._ui_proc: Optional[subprocess.Popen] = None
+        self._stop_event = threading.Event()
+        self._pulse_flag = False
+        self._ui_signal_file = get_data_dir() / "ui_show.signal"
+
+    def _spawn_ui_process(self, start_visible: bool = False, initial_tab: str = "devices") -> None:
+        if self.headless or not self.agent.ipc_server:
+            return
+        if self._ui_proc is not None and self._ui_proc.poll() is None:
+            if start_visible:
+                self._signal_ui_show(initial_tab)
+            return
+
+        # Launch io_agent.ui as a sibling process using the same Python interpreter
+        repo_root = str(Path(__file__).resolve().parent.parent)
+        cmd = [
+            sys.executable,
+            "-m",
+            "io_agent.ui",
+            "--ipc-port",
+            str(self.agent.ipc_server.port),
+            "--ipc-token",
+            self.agent.ipc_server.token,
+            "--tab",
+            initial_tab,
+        ]
+        if start_visible:
+            cmd.append("--show")
+
+        env = os.environ.copy()
+        existing_py = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{repo_root}{os.pathsep}{existing_py}" if existing_py else repo_root
+
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            self._ui_proc = subprocess.Popen(
+                cmd,
+                env=env,
+                cwd=repo_root,
+                creationflags=creationflags,
+            )
+        except Exception as exc:
+            logger.warning("Could not start IO UI process: %s", exc)
+
+    def _signal_ui_show(self, tab: str = "devices") -> None:
+        """Ask the running UI helper process to raise the panel near the clock."""
+        try:
+            self._ui_signal_file.write_text(f"{tab}:{time.time()}", encoding="utf-8")
+        except Exception:
+            pass
+
+    def open_ui(self, tab: str = "devices") -> None:
+        self.agent.clear_unread()
+        if self._ui_proc is None or self._ui_proc.poll() is not None:
+            self._spawn_ui_process(start_visible=True, initial_tab=tab)
+        else:
+            self._signal_ui_show(tab)
+
+    def _update_tray_visuals(self) -> None:
+        if self._icon is None:
+            return
+        state = self.agent.get_tray_state()
+        snap = self.agent.get_snapshot(consume_toasts=False)
+        unread = snap["unread_count"]
+        online_count = snap["online_count"]
+
+        icon_state = state
+        if state == "alert":
+            icon_state = "alert" if self._pulse_flag else "alert_alt"
+
+        img = create_io_icon(state=icon_state, size=64, unread_dot=(unread > 0))
+        if img is not None:
+            try:
+                self._icon.icon = img
+            except Exception:
+                pass
+
+        suffix = f" ({unread} new)" if unread > 0 else f" ({online_count} online)"
+        try:
+            self._icon.title = f"{APP_NAME} - {self.config.device_name}{suffix}"
+        except Exception:
+            pass
+
+    def _on_agent_state_change(self) -> None:
+        self._update_tray_visuals()
+        # Ensure UI helper is alive when a new toast arrives so popup appears near the clock
+        if not self.headless and (self._ui_proc is None or self._ui_proc.poll() is not None):
+            self._spawn_ui_process(start_visible=False)
+
+    def _pulse_loop(self) -> None:
+        """Gently alternate alert badge color while unread notifications exist."""
+        while not self._stop_event.is_set():
+            if self.agent.get_tray_state() == "alert":
+                self._pulse_flag = not self._pulse_flag
+                self._update_tray_visuals()
+            self._stop_event.wait(1.0)
+
+    def _build_menu(self):
+        assert pystray is not None
+
+        def _online_label(_item) -> str:
+            snap = self.agent.get_snapshot(consume_toasts=False)
+            status = "Firebase OK" if snap["firebase_connected"] else "Connecting..."
+            return f"IO • {snap['online_count']} Online ({status})"
+
+        def _has_unread(_item) -> bool:
+            return self.agent.unread_count > 0
+
+        return pystray.Menu(
+            pystray.MenuItem(
+                "Open IO Panel",
+                lambda _icon, _item: self.open_ui("devices"),
+                default=True,
+            ),
+            pystray.MenuItem(
+                "Broadcast Message...",
+                lambda _icon, _item: self.open_ui("messages"),
+            ),
+            pystray.MenuItem(
+                "Clear Alert Color",
+                lambda _icon, _item: self.agent.clear_unread(),
+                enabled=_has_unread,
+            ),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem(_online_label, None, enabled=False),
+            pystray.MenuItem(
+                "Open My Shared Folder",
+                lambda _icon, _item: open_local_folder(self.config.file_share_dir),
+            ),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem(
+                "Quit IO",
+                lambda _icon, _item: self.quit(),
+            ),
+        )
+
+    def quit(self) -> None:
+        self._stop_event.set()
+        if self._ui_proc is not None and self._ui_proc.poll() is None:
+            try:
+                self._ui_proc.terminate()
+            except Exception:
+                pass
+        self.agent.stop()
+        if self._icon is not None:
+            try:
+                self._icon.stop()
+            except Exception:
+                pass
+
+    def run(self, open_panel_on_start: bool = False) -> None:
+        setup_logging()
+        self.agent.start()
+
+        def _handle_sig(_signum, _frame) -> None:
+            self.quit()
+
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                signal.signal(sig, _handle_sig)
+            except Exception:
+                pass
+
+        if self.headless:
+            logger.info(
+                "IO Agent '%s' running in headless mode (File Share port %s).",
+                self.config.device_name,
+                self.agent.active_file_share_port,
+            )
+            try:
+                while not self._stop_event.is_set():
+                    self._stop_event.wait(1.0)
+            finally:
+                self.agent.stop()
+            return
+
+        # Start the background UI helper process so toasts & panel open near the clock instantly
+        self._spawn_ui_process(start_visible=open_panel_on_start, initial_tab="devices")
+
+        threading.Thread(target=self._pulse_loop, name="IOTrayPulse", daemon=True).start()
+
+        initial_img = create_io_icon("online", size=64, unread_dot=False)
+        self._icon = pystray.Icon(
+            name=APP_NAME,
+            icon=initial_img,
+            title=f"{APP_NAME} - {self.config.device_name}",
+            menu=self._build_menu(),
+        )
+        # Blocks on main thread (required for macOS menu bar & Windows tray)
+        self._icon.run()

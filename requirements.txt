@@ -1,0 +1,4 @@
+# Core lightweight dependencies for IO Agent (Windows 10/11, macOS Intel/ARM, Linux Mint LMDE, Raspberry Pi)
+pystray>=0.19.5
+Pillow>=9.5.0
+psutil>=5.9.0
