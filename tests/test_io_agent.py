@@ -266,6 +266,30 @@ class TestIOModule(unittest.TestCase):
             agent.clear_unread()
             self.assertEqual(agent.get_tray_state(), "online")
 
+            # Simulate fast reboot of peer (newer online_since_ts while still within timeout)
+            fake_db.set_document(
+                "io_devices",
+                "pi_zero_w",
+                {
+                    "device_id": "pi_zero_w",
+                    "device_name": "LivingRoom-PiZeroW",
+                    "os_name": "RPi Zero W",
+                    "os_badge": "RPi",
+                    "online": True,
+                    "online_since_ts": now + 30,
+                    "online_since_str": "2026-12-18 11:45:30",
+                    "last_seen_ts": now + 30,
+                    "last_seen_str": "2026-12-18 11:45:30",
+                    "resources": {"cpu_percent": 12.0, "ram_percent": 39.0},
+                },
+            )
+            agent.sync_once(force_devices=True)
+            snap3 = agent.get_snapshot(consume_toasts=True)
+            self.assertEqual(agent.get_tray_state(), "alert")
+            self.assertTrue(any("LivingRoom-PiZeroW is Online" in t["title"] for t in snap3["toasts"]))
+            agent.clear_unread()
+            self.assertEqual(agent.get_tray_state(), "online")
+
             # Send a direct reply back to the Pi
             send_res = agent.send_message("Got it!", "pi_zero_w", "LivingRoom-PiZeroW")
             self.assertTrue(send_res["ok"])

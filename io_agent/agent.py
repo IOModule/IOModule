@@ -87,6 +87,7 @@ class IOAgent:
         # Tracking sets & incremental cursors (keeps Firebase free-tier reads minimal)
         self._seen_message_ids: set = set()
         self._known_online_ids: Dict[str, bool] = {}
+        self._known_online_since: Dict[str, int] = {}
         self._initial_sync_done: bool = False
         self._last_msg_ts: int = 0
         self._last_devices_fetch_ts: float = 0.0
@@ -373,17 +374,22 @@ class IOAgent:
                 if not dev_id:
                     continue
                 last_seen = int(doc.get("last_seen_ts") or 0)
+                online_since = int(doc.get("online_since_ts") or 0)
                 is_online = bool(doc.get("online", False)) and (now - last_seen <= ONLINE_TIMEOUT_SEC)
                 doc["device_id"] = dev_id
                 doc["is_online"] = is_online
                 doc["is_self"] = dev_id == self.config.device_id
                 processed_devices.append(doc)
 
-                # Detect presence transitions for peer devices after initial sync
+                # Detect presence transitions (including fast reboots with a newer online_since_ts)
                 if self._initial_sync_done and dev_id != self.config.device_id:
                     prev = self._known_online_ids.get(dev_id)
+                    prev_since = self._known_online_since.get(dev_id, 0)
                     dev_name = str(doc.get("device_name") or dev_id)
-                    if prev is False and is_online:
+                    restarted_session = (
+                        prev is True and is_online and online_since > 0 and online_since > prev_since
+                    )
+                    if (prev is False and is_online) or restarted_session:
                         new_toasts.append(
                             {
                                 "id": uuid.uuid4().hex[:10],
@@ -397,6 +403,7 @@ class IOAgent:
                                 "can_reply": True,
                             }
                         )
+                        sound_needed = True
                     elif prev is None and is_online:
                         new_toasts.append(
                             {
@@ -411,7 +418,10 @@ class IOAgent:
                                 "can_reply": True,
                             }
                         )
+                        sound_needed = True
                 self._known_online_ids[dev_id] = is_online
+                if online_since > 0:
+                    self._known_online_since[dev_id] = online_since
 
             processed_devices.sort(
                 key=lambda d: (

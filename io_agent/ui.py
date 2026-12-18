@@ -77,6 +77,21 @@ def _macos_activate_app() -> None:
         pass
 
 
+def _macos_float_visible_windows() -> None:
+    """Elevate visible macOS toast windows to NSFloatingWindowLevel above active apps."""
+    if platform.system() != "Darwin":
+        return
+    try:
+        from AppKit import NSApplication, NSFloatingWindowLevel  # type: ignore
+
+        for win in NSApplication.sharedApplication().windows():
+            if win.isVisible():
+                win.setLevel_(NSFloatingWindowLevel)
+                win.orderFrontRegardless()
+    except Exception:
+        pass
+
+
 def _position_near_clock(win: tk.Toplevel | tk.Tk, width: int, height: int, offset_y: int = 0) -> None:
     """Position a window cleanly near the OS clock (top-right on Mac, bottom-right elsewhere)."""
     win.update_idletasks()
@@ -389,6 +404,7 @@ class NotificationToast(tk.Toplevel):
                 font=(font, 10),
             )
             self.entry.pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 6))
+            self.entry.bind("<Button-1>", lambda _e: (_macos_activate_app(), setattr(self, "_typing", True), self.entry.focus_force()))
             self.entry.bind("<FocusIn>", lambda _e: setattr(self, "_typing", True))
             self.entry.bind("<Return>", lambda _e: self._send_reply())
 
@@ -409,6 +425,9 @@ class NotificationToast(tk.Toplevel):
         w = 350
         h = self.winfo_reqheight()
         _position_near_clock(self, w, h, offset_y=slot_index * (h + 10))
+        if platform.system() == "Darwin":
+            self.update()
+            _macos_float_visible_windows()
         self.after(12000, self._auto_dismiss)
 
     def _send_reply(self) -> None:

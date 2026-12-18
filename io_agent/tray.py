@@ -200,17 +200,32 @@ class IOTrayRunner:
             icon_state = "alert" if self._pulse_flag else "alert_alt"
 
         img = create_io_icon(state=icon_state, size=64, unread_dot=(unread > 0))
-        if img is not None:
+        suffix = f" ({unread} new)" if unread > 0 else f" ({online_count} online)"
+        new_title = f"{APP_NAME} - {self.config.device_name}{suffix}"
+
+        def _apply() -> None:
+            if self._icon is None:
+                return
+            if img is not None:
+                try:
+                    self._icon.icon = img
+                except Exception:
+                    pass
             try:
-                self._icon.icon = img
+                self._icon.title = new_title
             except Exception:
                 pass
 
-        suffix = f" ({unread} new)" if unread > 0 else f" ({online_count} online)"
-        try:
-            self._icon.title = f"{APP_NAME} - {self.config.device_name}{suffix}"
-        except Exception:
-            pass
+        if platform.system() == "Darwin":
+            # AppKit NSStatusBarButton.setImage_ MUST run on the Cocoa main thread
+            try:
+                from PyObjCTools import AppHelper  # type: ignore
+
+                AppHelper.callAfter(_apply)
+                return
+            except Exception:
+                pass
+        _apply()
 
     def _on_agent_state_change(self) -> None:
         self._update_tray_visuals()
