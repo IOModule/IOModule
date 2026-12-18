@@ -140,19 +140,43 @@ ok "IOModule files ready at ${INSTALL_DIR}"
 
 # 4. Install OS-specific system packages & Python environment
 if [[ "${OS_KERNEL}" == "Darwin" ]]; then
-  # Pick best Python 3 on macOS ARM or Intel
+  # Pick best Python 3 on macOS ARM or Intel — prefer one with working tkinter
   PYTHON_BIN=""
-  for candidate in /opt/homebrew/bin/python3 /usr/local/bin/python3 "$(command -v python3 || true)"; do
+  PYTHON_FALLBACK=""
+  MAC_CANDIDATES=(
+    /opt/homebrew/bin/python3
+    /opt/homebrew/bin/python3.14
+    /opt/homebrew/bin/python3.13
+    /opt/homebrew/bin/python3.12
+    /opt/homebrew/bin/python3.11
+    /usr/local/bin/python3
+    /usr/local/bin/python3.14
+    /usr/local/bin/python3.13
+    /usr/local/bin/python3.12
+    /usr/local/bin/python3.11
+    /Library/Frameworks/Python.framework/Versions/Current/bin/python3
+    "$(command -v python3 || true)"
+  )
+  for candidate in "${MAC_CANDIDATES[@]}"; do
     if [[ -n "${candidate}" && -x "${candidate}" ]]; then
-      PYTHON_BIN="${candidate}"
-      break
+      if "${candidate}" -c "import tkinter" >/dev/null 2>&1; then
+        PYTHON_BIN="${candidate}"
+        break
+      elif [[ -z "${PYTHON_FALLBACK}" ]]; then
+        PYTHON_FALLBACK="${candidate}"
+      fi
     fi
   done
+  if [[ -z "${PYTHON_BIN}" && -n "${PYTHON_FALLBACK}" ]]; then
+    PYTHON_BIN="${PYTHON_FALLBACK}"
+    warn "No Python with tkinter found; IO Panel UI requires python-tk (e.g. 'brew install python-tk')."
+  fi
   if [[ -z "${PYTHON_BIN}" ]]; then
     err "Python 3 not found on macOS. Install via Homebrew ('brew install python python-tk') or python.org."
     exit 1
   fi
   info "Using Python: ${PYTHON_BIN} ($("${PYTHON_BIN}" --version))"
+  rm -rf "${VENV_DIR}"
   "${PYTHON_BIN}" -m venv "${VENV_DIR}"
   "${VENV_DIR}/bin/pip" install --upgrade pip >/dev/null 2>&1 || true
   info "Installing IO Agent Python libraries..."
@@ -288,6 +312,13 @@ X-GNOME-Autostart-enabled=true
 "
   printf "%s" "${DESKTOP_CONTENT}" > "${AUTOSTART_DIR}/io-agent.desktop"
   printf "%s" "${DESKTOP_CONTENT}" > "${APPS_DIR}/io-agent.desktop"
+
+  # antiX / IceWM uses ~/.desktop-session/startup instead of ~/.config/autostart
+  if [[ -f "${HOME}/.desktop-session/startup" ]]; then
+    if ! grep -q "${BIN_DIR}/IO" "${HOME}/.desktop-session/startup" 2>/dev/null; then
+      printf "\n## Start IO Multi-Platform Agent in system tray\n(sleep 6 && \"%s/IO\" >\"%s/.io-agent/tray.log\" 2>&1) &\n" "${BIN_DIR}" "${HOME}" >> "${HOME}/.desktop-session/startup"
+    fi
+  fi
 
   if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     info "Starting IO Agent near the clock..."

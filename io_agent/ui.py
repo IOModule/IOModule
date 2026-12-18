@@ -354,10 +354,15 @@ class NotificationToast(tk.Toplevel):
                 bg=BG_INPUT,
                 fg=TEXT_PRIMARY,
                 insertbackground=TEXT_PRIMARY,
+                insertwidth=2,
                 relief="flat",
-                font=(font, 9),
+                bd=0,
+                highlightthickness=1,
+                highlightbackground=BORDER,
+                highlightcolor=ACCENT_GREEN,
+                font=(font, 10),
             )
-            self.entry.pack(side="left", fill="x", expand=True, ipady=4, padx=(0, 6))
+            self.entry.pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 6))
             self.entry.bind("<FocusIn>", lambda _e: setattr(self, "_typing", True))
             self.entry.bind("<Return>", lambda _e: self._send_reply())
 
@@ -813,33 +818,14 @@ class IOAppUI:
             cursor="hand2",
         ).pack(side="right")
 
-        # Messages feed
-        self.msg_text = tk.Text(
-            self.messages_frame,
-            bg=BG_INPUT,
-            fg=TEXT_PRIMARY,
-            font=(f, 9),
-            relief="flat",
-            wrap="word",
-            state="disabled",
-            padx=10,
-            pady=8,
-        )
-        self.msg_text.pack(fill="both", expand=True, pady=(0, 8))
-        self.msg_text.tag_configure("meta", foreground=ACCENT_BLUE, font=(f, 8, "bold"))
-        self.msg_text.tag_configure("bc_meta", foreground=ACCENT_AMBER, font=(f, 8, "bold"))
-        self.msg_text.tag_configure("self_meta", foreground=ACCENT_GREEN, font=(f, 8, "bold"))
-        self.msg_text.tag_configure("body", foreground=TEXT_PRIMARY, font=(f, 9))
-        self.msg_text.tag_configure("time", foreground=TEXT_MUTED, font=(f, 7))
-
-        # Reply / Send composer
-        comp = tk.Frame(self.messages_frame, bg=BG_CARD, padx=10, pady=8)
-        comp.pack(fill="x")
+        # Reply / Send composer — packed FIRST at bottom so tk.Text never squishes it
+        comp = tk.Frame(self.messages_frame, bg=BG_CARD, padx=10, pady=10)
+        comp.pack(side="bottom", fill="x", pady=(8, 0))
 
         to_row = tk.Frame(comp, bg=BG_CARD)
-        to_row.pack(fill="x", pady=(0, 6))
+        to_row.pack(fill="x", pady=(0, 8))
         tk.Label(
-            to_row, text="Send / Reply to:", fg=TEXT_SECONDARY, bg=BG_CARD, font=(f, 8, "bold")
+            to_row, text="Send / Reply to:", fg=TEXT_SECONDARY, bg=BG_CARD, font=(f, 9, "bold")
         ).pack(side="left", padx=(0, 6))
 
         self.target_var = tk.StringVar(value="📢 ALL Devices (Broadcast)")
@@ -847,7 +833,7 @@ class IOAppUI:
             to_row,
             textvariable=self.target_var,
             state="readonly",
-            font=(f, 8),
+            font=(f, 9),
         )
         self.target_combo.pack(side="left", fill="x", expand=True)
 
@@ -858,10 +844,15 @@ class IOAppUI:
             bg=BG_INPUT,
             fg=TEXT_PRIMARY,
             insertbackground=TEXT_PRIMARY,
+            insertwidth=2,
             relief="flat",
-            font=(f, 10),
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            highlightcolor=ACCENT_GREEN,
+            font=(f, 11),
         )
-        self.msg_entry.pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 8))
+        self.msg_entry.pack(side="left", fill="x", expand=True, ipady=8, padx=(0, 8))
         self.msg_entry.bind("<Return>", lambda _e: self._send_composed_message())
 
         tk.Button(
@@ -872,10 +863,30 @@ class IOAppUI:
             fg="#042F2E",
             relief="flat",
             padx=14,
-            pady=5,
+            pady=7,
             font=(f, 9, "bold"),
             cursor="hand2",
         ).pack(side="right")
+
+        # Messages feed (explicit small base height so it expands cleanly above composer)
+        self.msg_text = tk.Text(
+            self.messages_frame,
+            bg=BG_INPUT,
+            fg=TEXT_PRIMARY,
+            font=(f, 9),
+            relief="flat",
+            wrap="word",
+            state="disabled",
+            height=10,
+            padx=10,
+            pady=8,
+        )
+        self.msg_text.pack(side="top", fill="both", expand=True)
+        self.msg_text.tag_configure("meta", foreground=ACCENT_BLUE, font=(f, 8, "bold"))
+        self.msg_text.tag_configure("bc_meta", foreground=ACCENT_AMBER, font=(f, 8, "bold"))
+        self.msg_text.tag_configure("self_meta", foreground=ACCENT_GREEN, font=(f, 8, "bold"))
+        self.msg_text.tag_configure("body", foreground=TEXT_PRIMARY, font=(f, 9))
+        self.msg_text.tag_configure("time", foreground=TEXT_MUTED, font=(f, 7))
 
     def _switch_tab(self, tab: str) -> None:
         self._current_tab = tab

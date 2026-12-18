@@ -25,19 +25,96 @@ from .config import IOConfig, get_data_dir
 from .icons import create_io_icon
 from .version import APP_NAME
 
-try:
-    import pystray  # type: ignore
-except ImportError:
-    pystray = None
-
-logger = logging.getLogger("io_agent.tray")
-
-
 def _has_gui_display() -> bool:
     system = platform.system()
     if system in ("Windows", "Darwin"):
         return True
     return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def _is_xembed_wm() -> bool:
+    """Detect lightweight XEmbed-only Linux window managers (IceWM, Fluxbox, JWM, antiX)."""
+    if platform.system() != "Linux":
+        return False
+    desktop = (
+        os.environ.get("XDG_CURRENT_DESKTOP", "")
+        + " "
+        + os.environ.get("DESKTOP_SESSION", "")
+    ).lower()
+    if any(wm in desktop for wm in ("icewm", "fluxbox", "jwm", "antix", "openbox")):
+        return True
+    if os.path.exists(os.path.expanduser("~/.desktop-session/startup")):
+        return True
+    try:
+        out = subprocess.check_output(["pgrep", "-x", "icewm"], stderr=subprocess.DEVNULL)
+        if out.strip():
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _patch_pystray_gtk() -> None:
+    """Fix pystray GTK StatusIcon embedding on IceWM/antiX (blank icon + dbus finalize)."""
+    try:
+        import gi  # type: ignore
+
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf  # type: ignore
+        import pystray._gtk as pgtk_icon  # type: ignore
+        import pystray._util.gtk as pgtk  # type: ignore
+
+        if getattr(pgtk_icon.Icon, "_io_patched", False):
+            return
+
+        orig_init = pgtk_icon.Icon.__init__
+        orig_finalize = pgtk.GtkIcon._finalize
+
+        def _patched_init(self, *args, **kwargs):
+            orig_init(self, *args, **kwargs)
+            self._status_icon.set_visible(False)
+            if self.icon:
+                self._remove_fs_icon()
+                self._update_fs_icon()
+                pb = GdkPixbuf.Pixbuf.new_from_file(self._icon_path)
+                self._status_icon.set_from_pixbuf(pb)
+
+        @pgtk.mainloop
+        def _patched_update_icon(self):
+            self._remove_fs_icon()
+            self._update_fs_icon()
+            pb = GdkPixbuf.Pixbuf.new_from_file(self._icon_path)
+            self._status_icon.set_from_pixbuf(pb)
+
+        def _patched_finalize(self):
+            try:
+                orig_finalize(self)
+            except Exception:
+                self._remove_fs_icon()
+
+        pgtk_icon.Icon.__init__ = _patched_init
+        pgtk_icon.Icon._update_icon = _patched_update_icon
+        pgtk.GtkIcon._finalize = _patched_finalize
+        pgtk_icon.Icon._io_patched = True
+    except Exception:
+        pass
+
+
+pystray = None
+if _has_gui_display():
+    if _is_xembed_wm() and not os.environ.get("PYSTRAY_BACKEND"):
+        os.environ["PYSTRAY_BACKEND"] = "gtk"
+    try:
+        import pystray as _pystray  # type: ignore
+
+        pystray = _pystray
+        if getattr(pystray.Icon, "__module__", "") == "pystray._gtk":
+            _patch_pystray_gtk()
+    except Exception:
+        pystray = None
+
+logger = logging.getLogger("io_agent.tray")
 
 
 class IOTrayRunner:
