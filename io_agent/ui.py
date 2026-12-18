@@ -18,12 +18,14 @@ import argparse
 import platform
 import time
 import tkinter as tk
+import webbrowser
 from tkinter import messagebox, simpledialog, ttk
 from typing import Any, Dict, List, Optional
 
 from .config import get_data_dir
 from .ipc import IPCClient
 from .metrics import format_duration
+from .version import APP_AUTHOR, APP_NAME, APP_TITLE, GITHUB_URL, RELEASE_DATE, __version__
 
 # Dark Slate + Emerald palette
 BG_MAIN = "#0F172A"
@@ -411,6 +413,125 @@ class NotificationToast(tk.Toplevel):
         self.on_close(self)
 
 
+class AboutDialog(tk.Toplevel):
+    """Sleek dark-themed About IO dialog attributing work to nelhorr with version & date."""
+
+    def __init__(self, master: tk.Misc, snapshot: Optional[Dict[str, Any]] = None) -> None:
+        super().__init__(master)
+        snap = snapshot or {}
+        author = str(snap.get("author") or APP_AUTHOR)
+        version = str(snap.get("version") or __version__)
+        rel_date = str(snap.get("release_date") or RELEASE_DATE)
+        title = str(snap.get("app_title") or APP_TITLE)
+        repo_url = str(snap.get("github_url") or GITHUB_URL)
+
+        self.title(f"About {APP_NAME}")
+        self.configure(bg=BG_MAIN)
+        self.resizable(False, False)
+        self.attributes("-topmost", True)
+
+        f = _font_family()
+        wrap = tk.Frame(self, bg=BG_MAIN, padx=20, pady=18)
+        wrap.pack(fill="both", expand=True)
+
+        # Header badge + title
+        hdr = tk.Frame(wrap, bg=BG_MAIN)
+        hdr.pack(fill="x", pady=(0, 12))
+        tk.Label(
+            hdr,
+            text=APP_NAME,
+            bg=ACCENT_GREEN,
+            fg="#042F2E",
+            font=(f, 15, "bold"),
+            padx=12,
+            pady=4,
+        ).pack(side="left", padx=(0, 12))
+
+        tcol = tk.Frame(hdr, bg=BG_MAIN)
+        tcol.pack(side="left", fill="x", expand=True)
+        tk.Label(
+            tcol,
+            text=title,
+            fg=TEXT_PRIMARY,
+            bg=BG_MAIN,
+            font=(f, 12, "bold"),
+            anchor="w",
+        ).pack(fill="x")
+        tk.Label(
+            tcol,
+            text=f"Version {version}  •  {rel_date}",
+            fg=ACCENT_BLUE,
+            bg=BG_MAIN,
+            font=(f, 9),
+            anchor="w",
+        ).pack(fill="x")
+
+        # Details card
+        card = tk.Frame(wrap, bg=BG_CARD, padx=14, pady=12, highlightbackground=BORDER, highlightthickness=1)
+        card.pack(fill="x", pady=(0, 12))
+
+        rows = [
+            ("Author", author),
+            ("Version", f"v{version}"),
+            ("Release Date", rel_date),
+            ("Platforms", "Windows 10/11 • macOS Intel/ARM • RPi Zero W/2W/4/5 • Mint LMDE"),
+        ]
+        for label, value in rows:
+            r = tk.Frame(card, bg=BG_CARD)
+            r.pack(fill="x", pady=2)
+            tk.Label(
+                r,
+                text=f"{label}:",
+                fg=TEXT_SECONDARY,
+                bg=BG_CARD,
+                font=(f, 9, "bold"),
+                width=12,
+                anchor="w",
+            ).pack(side="left")
+            tk.Label(
+                r,
+                text=value,
+                fg=TEXT_PRIMARY,
+                bg=BG_CARD,
+                font=(f, 9),
+                anchor="w",
+                wraplength=230,
+                justify="left",
+            ).pack(side="left", fill="x", expand=True)
+
+        # Clickable GitHub link
+        link = tk.Label(
+            wrap,
+            text=repo_url,
+            fg=ACCENT_BLUE,
+            bg=BG_MAIN,
+            font=(f, 9, "underline"),
+            cursor="hand2",
+        )
+        link.pack(pady=(0, 12))
+        link.bind("<Button-1>", lambda _e: webbrowser.open(repo_url))
+
+        tk.Button(
+            wrap,
+            text="Close",
+            command=self.destroy,
+            bg=ACCENT_GREEN,
+            fg="#042F2E",
+            relief="flat",
+            padx=18,
+            pady=5,
+            font=(f, 9, "bold"),
+            cursor="hand2",
+        ).pack()
+
+        self.update_idletasks()
+        w = max(370, self.winfo_reqwidth())
+        h = self.winfo_reqheight()
+        _position_near_clock(self, w, h, offset_y=20)
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.focus_force()
+
+
 class IOAppUI:
     """Main IO Agent dashboard window + notification toast manager."""
 
@@ -425,6 +546,7 @@ class IOAppUI:
         self._signal_file = get_data_dir() / "ui_show.signal"
         self._last_signal_mtime = 0.0
         self._active_popover: Optional[ResourcePopover] = None
+        self._active_about: Optional[AboutDialog] = None
         self._active_toasts: List[NotificationToast] = []
         self._snapshot: Dict[str, Any] = {}
         self._ipc_failures = 0
@@ -441,7 +563,10 @@ class IOAppUI:
         self._build_ui()
         _position_near_clock(self.root, 430, 580)
 
-        if not start_visible:
+        if initial_tab == "about":
+            self.root.withdraw()
+            self.root.after(100, self.show_about)
+        elif not start_visible:
             self.root.withdraw()
         else:
             self.show_panel(initial_tab)
@@ -521,6 +646,18 @@ class IOAppUI:
             fg=TEXT_PRIMARY,
             relief="flat",
             padx=6,
+            pady=2,
+            cursor="hand2",
+        ).pack(side="right", padx=(4, 0))
+
+        tk.Button(
+            header,
+            text="ℹ",
+            command=self.show_about,
+            bg=BG_MAIN,
+            fg=ACCENT_BLUE,
+            relief="flat",
+            padx=7,
             pady=2,
             cursor="hand2",
         ).pack(side="right", padx=(4, 0))
@@ -745,6 +882,17 @@ class IOAppUI:
     def hide_panel(self) -> None:
         self._dismiss_popover()
         self.root.withdraw()
+
+    def show_about(self) -> None:
+        if self._active_about is not None:
+            try:
+                if self._active_about.winfo_exists():
+                    self._active_about.lift()
+                    self._active_about.focus_force()
+                    return
+            except Exception:
+                pass
+        self._active_about = AboutDialog(self.root, snapshot=self._snapshot)
 
     def _dismiss_popover(self) -> None:
         if self._active_popover is not None:
@@ -1116,7 +1264,10 @@ class IOAppUI:
                 self._last_signal_mtime = mtime
                 raw = self._signal_file.read_text(encoding="utf-8").strip()
                 tab = raw.split(":", 1)[0] if ":" in raw else "devices"
-                self.show_panel(tab if tab in ("devices", "messages") else "devices")
+                if tab == "about":
+                    self.show_about()
+                else:
+                    self.show_panel(tab if tab in ("devices", "messages") else "devices")
         except Exception:
             pass
 

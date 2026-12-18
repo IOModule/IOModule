@@ -9,7 +9,7 @@ import sys
 
 from io_agent.config import IOConfig
 from io_agent.tray import IOTrayRunner
-from io_agent.version import APP_NAME, __version__
+from io_agent.version import APP_AUTHOR, APP_NAME, RELEASE_DATE, __version__
 
 
 def _configure_device_name(name: str | None, interactive: bool) -> IOConfig:
@@ -58,7 +58,7 @@ def main() -> None:
     parser.add_argument(
         "--version",
         action="version",
-        version=f"{APP_NAME} Agent {__version__}",
+        version=f"{APP_NAME} Agent v{__version__} ({RELEASE_DATE}) by {APP_AUTHOR}",
     )
     args = parser.parse_args()
 

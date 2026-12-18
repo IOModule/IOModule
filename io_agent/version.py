@@ -1,7 +1,10 @@
 """Version and repository constants for IO Agent."""
 
 APP_NAME = "IO"
-__version__ = "1.0.0"
+APP_TITLE = "IO Multi-Platform Agent"
+APP_AUTHOR = "nelhorr"
+__version__ = "1.0.1"
+RELEASE_DATE = "2026-12-18"
 
 GITHUB_OWNER = "IOModule"
 GITHUB_REPO_NAME = "IOModule"

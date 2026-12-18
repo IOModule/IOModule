@@ -29,10 +29,14 @@ from .ipc import IPCServer
 from .metrics import collect_system_resources, detect_platform_label, get_local_ip
 from .sound import play_notification_sound
 from .version import (
+    APP_AUTHOR,
     APP_NAME,
+    APP_TITLE,
+    GITHUB_URL,
     HEARTBEAT_INTERVAL_SEC,
     ONLINE_TIMEOUT_SEC,
     POLL_INTERVAL_SEC,
+    RELEASE_DATE,
     __version__,
 )
 
@@ -559,7 +563,11 @@ class IOAgent:
             online_count = sum(1 for d in self.devices if d.get("is_online"))
             return {
                 "app_name": APP_NAME,
+                "app_title": APP_TITLE,
+                "author": APP_AUTHOR,
                 "version": __version__,
+                "release_date": RELEASE_DATE,
+                "github_url": GITHUB_URL,
                 "device_id": self.config.device_id,
                 "device_name": self.config.device_name,
                 "online_since_str": self.started_str,

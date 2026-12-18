@@ -149,6 +149,12 @@ class IOTrayRunner:
                 self._update_tray_visuals()
             self._stop_event.wait(1.0)
 
+    def open_about(self) -> None:
+        if self._ui_proc is None or self._ui_proc.poll() is not None:
+            self._spawn_ui_process(start_visible=False, initial_tab="about")
+        else:
+            self._signal_ui_show("about")
+
     def _build_menu(self):
         assert pystray is not None
 
@@ -182,6 +188,10 @@ class IOTrayRunner:
                 lambda _icon, _item: open_local_folder(self.config.file_share_dir),
             ),
             pystray.Menu.SEPARATOR,
+            pystray.MenuItem(
+                "About IO",
+                lambda _icon, _item: self.open_about(),
+            ),
             pystray.MenuItem(
                 "Quit IO",
                 lambda _icon, _item: self.quit(),

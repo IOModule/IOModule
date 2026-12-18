@@ -130,3 +130,11 @@ CLI flags (`IO` or `python io_launcher.py`):
 
 - **macOS / Linux / Raspberry Pi**: `bash ~/.io-agent/IOModule/uninstall.sh`
 - **Windows PowerShell**: `powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.io-agent\IOModule\uninstall.ps1"`
+
+---
+
+## About
+
+**IO Multi-Platform Agent** — Created by **nelhorr**  
+Version: **v1.0.1** • Release Date: **2026-12-18**  
+Repository: **`https://github.com/IOModule/IOModule`**

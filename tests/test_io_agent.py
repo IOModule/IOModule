@@ -184,6 +184,9 @@ class TestIOModule(unittest.TestCase):
             snap = agent.get_snapshot()
             self.assertTrue(snap["firebase_connected"])
             self.assertEqual(snap["online_count"], 1)
+            self.assertEqual(snap["author"], "nelhorr")
+            self.assertEqual(snap["version"], "1.0.1")
+            self.assertEqual(snap["release_date"], "2026-12-18")
             self.assertEqual(agent.get_tray_state(), "online")
 
             # Simulate a peer Raspberry Pi Zero W coming online & sending a broadcast
