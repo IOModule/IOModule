@@ -51,6 +51,32 @@ def _font_family() -> str:
     return "DejaVu Sans"
 
 
+def _macos_set_accessory_app() -> None:
+    """Keep the background Tk helper out of the macOS Dock (accessory policy)."""
+    if platform.system() != "Darwin":
+        return
+    try:
+        from AppKit import NSApplication, NSApplicationActivationPolicyAccessory  # type: ignore
+
+        NSApplication.sharedApplication().setActivationPolicy_(
+            NSApplicationActivationPolicyAccessory
+        )
+    except Exception:
+        pass
+
+
+def _macos_activate_app() -> None:
+    """Bring the Tk helper window to front and trigger Cocoa redraw on macOS."""
+    if platform.system() != "Darwin":
+        return
+    try:
+        from AppKit import NSApplication  # type: ignore
+
+        NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+    except Exception:
+        pass
+
+
 def _position_near_clock(win: tk.Toplevel | tk.Tk, width: int, height: int, offset_y: int = 0) -> None:
     """Position a window cleanly near the OS clock (top-right on Mac, bottom-right elsewhere)."""
     win.update_idletasks()
@@ -565,20 +591,22 @@ class IOAppUI:
         self._target_map: Dict[str, tuple] = {}
 
         self.root = tk.Tk()
+        _macos_set_accessory_app()
+        # Withdraw immediately BEFORE building widgets/geometry so macOS Tk 9 Aqua
+        # never flashes or leaves a blank ghost window on startup.
+        if (not start_visible) or initial_tab == "about":
+            self.root.withdraw()
+
         self.root.title("IO — Multi-Platform Agent")
         self.root.configure(bg=BG_MAIN)
         self.root.resizable(False, False)
         self.root.protocol("WM_DELETE_WINDOW", self.hide_panel)
 
         self._build_ui()
-        _position_near_clock(self.root, 430, 580)
 
         if initial_tab == "about":
-            self.root.withdraw()
             self.root.after(100, self.show_about)
-        elif not start_visible:
-            self.root.withdraw()
-        else:
+        elif start_visible:
             self.show_panel(initial_tab)
 
         self._poll_ipc()
@@ -912,8 +940,16 @@ class IOAppUI:
             self._switch_tab(tab)
         _position_near_clock(self.root, 430, 580)
         self.root.deiconify()
+        _macos_activate_app()
         self.root.lift()
         self.root.attributes("-topmost", True)
+        if platform.system() == "Darwin":
+            # Force macOS Tk 9 Aqua layer-backed view redraw after deiconify
+            self.root.update_idletasks()
+            _position_near_clock(self.root, 431, 580)
+            self.root.update()
+            _position_near_clock(self.root, 430, 580)
+            self.root.update_idletasks()
         self.root.after(200, lambda: self.root.attributes("-topmost", False))
         self.root.focus_force()
         try:
