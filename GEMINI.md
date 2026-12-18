@@ -10,7 +10,7 @@ description: Project memory and architecture reference for the IO Multi-Platform
 - **GitHub Repository**: `https://github.com/IOModule/IOModule` (`origin` -> `main`)
 - **Current Version**: `v1.0.2` (released `2026-12-18`, tracked in `io_agent/version.py`)
 - **Firebase Project**: `io-agent-8ecf5` (Cloud Firestore REST API with incremental `runQuery` + 30-day auto-cleanup, configured in `io_agent/firebase_config.py`)
-  - Collections: `io_devices`, `io_messages`, `io_commands`, `io_events`
+  - Collections: `io_devices`, `io_messages`, `io_events`
 
 ## Target Platforms (Must Always Remain Compatible)
 - Windows 10 & Windows 11 (`install.ps1`)
@@ -36,7 +36,7 @@ description: Project memory and architecture reference for the IO Multi-Platform
    - Color-changing `IO` tray icon near the clock (`io_agent/icons.py`)
    - Online device list with Online Date & Time stored in Firestore
    - Left-click device -> System Resource popover near name
-   - Right-click device -> Preset commands (Restart, Shutdown, Web & SMB File Share, Direct Message, Broadcast to ALL)
+   - Right-click device -> Quick actions (System Resources, Web & SMB File Share, Direct Message, Broadcast to ALL)
    - Clock-side notification popups with chime sound (`io_agent/sound.py`) and inline Quick Reply box (individual or ALL)
    - Built-in LAN Web File Share (`io_agent/fileshare.py`, default port `8787`, `~/IOShared`) + SMB shortcut (`io_agent/commands.py`)
    - `About IO` menu item & `AboutDialog` crediting `nelhorr` with version & release date

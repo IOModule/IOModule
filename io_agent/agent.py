@@ -11,7 +11,6 @@ from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional
 
 from .commands import (
-    execute_power_command,
     open_local_folder,
     open_smb_file_share,
     open_web_file_share,
@@ -20,7 +19,6 @@ from .config import IOConfig, get_data_dir
 from .fileshare import FileShareServer
 from .firebase_client import FirestoreClient, FirestoreError
 from .firebase_config import (
-    COLLECTION_COMMANDS,
     COLLECTION_DEVICES,
     COLLECTION_EVENTS,
     COLLECTION_MESSAGES,
@@ -88,11 +86,9 @@ class IOAgent:
 
         # Tracking sets & incremental cursors (keeps Firebase free-tier reads minimal)
         self._seen_message_ids: set = set()
-        self._seen_command_ids: set = set()
         self._known_online_ids: Dict[str, bool] = {}
         self._initial_sync_done: bool = False
         self._last_msg_ts: int = 0
-        self._last_cmd_ts: int = max(0, self.started_ts - 5)
         self._last_devices_fetch_ts: float = 0.0
         self._ui_active_until: float = 0.0
         self._last_cleanup_ts: float = 0.0
@@ -276,13 +272,13 @@ class IOAgent:
             self._stop_event.wait(CLEANUP_INTERVAL_SEC)
 
     def cleanup_expired_data(self) -> Dict[str, int]:
-        """Auto-delete messages, commands, and events older than config.retention_days."""
+        """Auto-delete messages and events older than config.retention_days."""
         days = int(getattr(self.config, "retention_days", 0) or 0)
         if days <= 0:
             return {"deleted": 0}
         cutoff = int(time.time()) - (days * 86400)
         deleted_total = 0
-        for col in (COLLECTION_MESSAGES, COLLECTION_COMMANDS, COLLECTION_EVENTS):
+        for col in (COLLECTION_MESSAGES, COLLECTION_EVENTS):
             try:
                 expired = self.firestore.query_older_than(col, "timestamp", cutoff, limit=50)
             except FirestoreError:
@@ -324,7 +320,7 @@ class IOAgent:
         return {"ok": True, "deleted": deleted}
 
     def sync_once(self, force_devices: bool = False) -> None:
-        """Incrementally fetch latest devices, NEW messages, and NEW commands from Firestore."""
+        """Incrementally fetch latest devices and NEW messages from Firestore."""
         now = int(time.time())
         now_f = time.time()
         ui_active = now_f < self._ui_active_until
@@ -347,9 +343,6 @@ class IOAgent:
                 raw_messages = self.firestore.query_since(
                     COLLECTION_MESSAGES, "timestamp", msg_since, limit=100
                 )
-                raw_commands = self.firestore.query_since(
-                    COLLECTION_COMMANDS, "timestamp", self._last_cmd_ts, limit=50
-                )
             else:
                 # Avoid missing same-second messages while still returning 0 docs when quiet
                 msg_cursor = (
@@ -357,16 +350,8 @@ class IOAgent:
                     if (now - self._last_msg_ts) < 3
                     else self._last_msg_ts
                 )
-                cmd_cursor = (
-                    max(0, self._last_cmd_ts - 1)
-                    if (now - self._last_cmd_ts) < 3
-                    else self._last_cmd_ts
-                )
                 raw_messages = self.firestore.query_since(
                     COLLECTION_MESSAGES, "timestamp", msg_cursor, limit=50
-                )
-                raw_commands = self.firestore.query_since(
-                    COLLECTION_COMMANDS, "timestamp", cmd_cursor, limit=25
                 )
         except FirestoreError as exc:
             with self._lock:
@@ -480,36 +465,6 @@ class IOAgent:
         elif not self._initial_sync_done:
             self._last_msg_ts = max(0, now - 5)
 
-        # 3. Process incoming remote commands targeting this device
-        commands_to_run: List[Dict[str, Any]] = []
-        max_cmd_ts = self._last_cmd_ts
-        for cmd in raw_commands:
-            cmd_id = str(cmd.get("command_id") or cmd.get("_doc_id") or "")
-            ts = int(cmd.get("timestamp") or 0)
-            if ts > max_cmd_ts:
-                max_cmd_ts = ts
-            if not cmd_id or cmd_id in self._seen_command_ids:
-                continue
-            target_id = str(cmd.get("target_device_id") or "")
-            status = str(cmd.get("status") or "pending")
-            from_id = str(cmd.get("from_device_id") or "")
-
-            self._seen_command_ids.add(cmd_id)
-            if status != "pending":
-                continue
-            if target_id != self.config.device_id:
-                continue
-            # Never execute stale commands older than startup or >120s old
-            if ts < self.started_ts - 5 or (now - ts) > 120:
-                continue
-            if from_id == self.config.device_id and not cmd.get("allow_self", False):
-                continue
-            cmd["command_id"] = cmd_id
-            commands_to_run.append(cmd)
-
-        if max_cmd_ts > self._last_cmd_ts:
-            self._last_cmd_ts = max_cmd_ts
-
         with self._lock:
             self.firebase_connected = True
             self.last_error = ""
@@ -529,61 +484,6 @@ class IOAgent:
 
         if new_toasts:
             self._notify_state_change()
-
-        # Execute any newly arrived remote preset commands
-        for cmd in commands_to_run:
-            self._handle_incoming_command(cmd)
-
-    def _handle_incoming_command(self, cmd: Dict[str, Any]) -> None:
-        cmd_id = cmd["command_id"]
-        action = str(cmd.get("command") or "").lower().strip()
-        sender = str(cmd.get("from_device_name") or "Remote Device")
-
-        # Immediately mark executed in Firestore to prevent re-triggering
-        try:
-            self.firestore.set_document(
-                COLLECTION_COMMANDS,
-                cmd_id,
-                {"status": "executing", "executed_at": _fmt_time()},
-                merge=True,
-            )
-        except Exception:
-            pass
-
-        with self._lock:
-            self.pending_toasts.append(
-                {
-                    "id": cmd_id,
-                    "kind": "command",
-                    "title": f"Remote Command: {action.upper()}",
-                    "body": f"Requested by {sender} at {_fmt_time()}",
-                    "from_device_id": str(cmd.get("from_device_id") or ""),
-                    "from_device_name": sender,
-                    "is_broadcast": False,
-                    "time_str": _fmt_time(),
-                    "can_reply": False,
-                }
-            )
-            self.unread_count += 1
-        play_notification_sound(self.config.sound_enabled)
-        self._notify_state_change()
-
-        ok, detail = execute_power_command(
-            action, allow_remote_power=self.config.allow_remote_power
-        )
-        try:
-            self.firestore.set_document(
-                COLLECTION_COMMANDS,
-                cmd_id,
-                {
-                    "status": "completed" if ok else "failed",
-                    "result": detail,
-                    "completed_at": _fmt_time(),
-                },
-                merge=True,
-            )
-        except Exception:
-            pass
 
     def send_message(
         self,
@@ -618,64 +518,6 @@ class IOAgent:
             return {"ok": True, "message": payload}
         except FirestoreError as exc:
             return {"ok": False, "error": str(exc)}
-
-    def send_preset_command(
-        self,
-        command: str,
-        target_device_id: str,
-        target_device_name: str = "",
-    ) -> Dict[str, Any]:
-        """Dispatch a preset command (restart/shutdown) to one device or all online devices."""
-        action = command.lower().strip()
-        if action not in ("restart", "shutdown"):
-            return {"ok": False, "error": f"Unsupported command: {command}"}
-
-        now = int(time.time())
-        targets: List[Dict[str, Any]] = []
-        with self._lock:
-            if target_device_id == "ALL":
-                targets = [
-                    d for d in self.devices if d.get("is_online") and not d.get("is_self")
-                ]
-            else:
-                targets = [
-                    {"device_id": target_device_id, "device_name": target_device_name}
-                ]
-
-        if not targets:
-            return {"ok": False, "error": "No online target devices found."}
-
-        sent = []
-        for t in targets:
-            tid = str(t["device_id"])
-            tname = str(t.get("device_name") or tid)
-            if tid == self.config.device_id:
-                ok, detail = execute_power_command(
-                    action, allow_remote_power=self.config.allow_remote_power
-                )
-                return {"ok": ok, "detail": detail}
-            cmd_id = f"cmd_{now}_{uuid.uuid4().hex[:8]}"
-            payload = {
-                "command_id": cmd_id,
-                "from_device_id": self.config.device_id,
-                "from_device_name": self.config.device_name,
-                "target_device_id": tid,
-                "target_device_name": tname,
-                "command": action,
-                "status": "pending",
-                "timestamp": now,
-                "time_str": _fmt_time(now),
-            }
-            try:
-                self.firestore.set_document(COLLECTION_COMMANDS, cmd_id, payload)
-                sent.append(tname)
-            except FirestoreError as exc:
-                return {"ok": False, "error": str(exc)}
-
-        with self._lock:
-            self.activity_until = time.time() + 4.0
-        self._notify_state_change()
-        return {"ok": True, "sent_to": sent}
 
     def clear_unread(self) -> None:
         with self._lock:
@@ -733,12 +575,6 @@ class IOAgent:
                 text=str(body.get("text") or ""),
                 to_device_id=str(body.get("to_device_id") or "ALL"),
                 to_device_name=str(body.get("to_device_name") or "ALL Devices"),
-            )
-        if path == "/send_command":
-            return self.send_preset_command(
-                command=str(body.get("command") or ""),
-                target_device_id=str(body.get("target_device_id") or ""),
-                target_device_name=str(body.get("target_device_name") or ""),
             )
         if path == "/clear_unread":
             self.clear_unread()

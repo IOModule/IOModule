@@ -6,15 +6,15 @@
 
 ## Supported Platforms
 
-| Platform | Architecture | Tray Near Clock | Auto-Start | Remote Power | File Share |
-| :--- | :--- | :---: | :---: | :---: | :---: |
-| **Windows 11 / Windows 10** | x64 / ARM64 | Taskbar Tray | Startup Shortcut (`IO.lnk`) | Yes | Web + SMB |
-| **macOS Intel** | x86_64 | Menu Bar (`IO.app`, no Dock icon) | LaunchAgent | Yes | Web + SMB |
-| **macOS Apple Silicon** | ARM64 | Menu Bar (`IO.app`, no Dock icon) | LaunchAgent | Yes | Web + SMB |
-| **Raspberry Pi Zero W** | ARMv6 (32-bit, 512MB RAM) | Tray / Headless | Desktop Autostart / systemd | Yes | Web + SMB |
-| **Raspberry Pi Zero 2 W** | ARMv7 / ARM64 | Tray / Headless | Desktop Autostart / systemd | Yes | Web + SMB |
-| **Raspberry Pi 4 & Pi 5** | ARMv7 / ARM64 | Tray / Headless | Desktop Autostart / systemd | Yes | Web + SMB |
-| **Linux Mint LMDE** | x86_64 (Debian) | Panel Tray | Desktop Autostart | Yes | Web + SMB |
+| Platform | Architecture | Tray Near Clock | Auto-Start | File Share |
+| :--- | :--- | :---: | :---: | :---: |
+| **Windows 11 / Windows 10** | x64 / ARM64 | Taskbar Tray | Startup Shortcut (`IO.lnk`) | Web + SMB |
+| **macOS Intel** | x86_64 | Menu Bar (`IO.app`, no Dock icon) | LaunchAgent | Web + SMB |
+| **macOS Apple Silicon** | ARM64 | Menu Bar (`IO.app`, no Dock icon) | LaunchAgent | Web + SMB |
+| **Raspberry Pi Zero W** | ARMv6 (32-bit, 512MB RAM) | Tray / Headless | Desktop Autostart / systemd | Web + SMB |
+| **Raspberry Pi Zero 2 W** | ARMv7 / ARM64 | Tray / Headless | Desktop Autostart / systemd | Web + SMB |
+| **Raspberry Pi 4 & Pi 5** | ARMv7 / ARM64 | Tray / Headless | Desktop Autostart / systemd | Web + SMB |
+| **Linux Mint LMDE** | x86_64 (Debian) | Panel Tray | Desktop Autostart | Web + SMB |
 
 ---
 
@@ -29,12 +29,11 @@
 - **Online Devices List Stored Safely in Firebase**: Displays all running IO devices with live online status and **Online Date & Time** (`YYYY-MM-DD HH:MM:SS` + live duration), backed by Cloud Firestore (`io-agent-8ecf5`).
 - **System Resource Popup (Left-Click Device Name)**: Click any device in the list to open a compact floating popup right beside its name showing **CPU %**, **RAM (GB & %)**, **Disk (GB & %)**, **CPU Temperature** (including Raspberry Pi thermal sensor), **Uptime**, **OS/Arch**, and **LAN IP**.
 - **File Sharing (Web + SMB)**: Every IO device serves `~/IOShared` via a built-in zero-config LAN Web File Share (browse, download, upload, create folders in any browser) plus one-click native SMB shortcut (`\\IP` on Windows, `smb://IP` on macOS/Linux).
-- **Preset Command Menu (Right-Click Device Name)**:
+- **Quick Actions Menu (Right-Click Device Name)**:
   - Open System Resources
   - Open File Sharing (Web) / Network Share (SMB)
   - Send Direct Message to that device
   - Broadcast Message to ALL devices at once
-  - Restart / Shutdown that specific device (or ALL online devices) with confirmation
 - **Clock-Side Notification Popups + Sound + Quick Reply**:
   - Plays a crisp chime sound whenever a message arrives
   - Pops up right near the clock with an **inline Quick Reply box** allowing you to reply to the **individual sender** or **ALL devices** right from the notification!
@@ -85,7 +84,6 @@ service cloud.firestore {
   match /databases/{database}/documents {
     match /io_devices/{doc}  { allow read, write: if request.auth != null; }
     match /io_messages/{doc} { allow read, write: if request.auth != null; }
-    match /io_commands/{doc} { allow read, write: if request.auth != null; }
     match /io_events/{doc}   { allow read, write: if request.auth != null; }
   }
 }
@@ -96,7 +94,6 @@ service cloud.firestore {
 ### Firestore Collections Created Automatically
 - `io_devices` — Each device's live status, **Online Date & Time**, OS/arch, LAN IP, file-share port, and system resource snapshot.
 - `io_messages` — Direct & broadcast messages with timestamps.
-- `io_commands` — Remote preset commands (`restart`, `shutdown`) with execution status.
 - `io_events` — Safe historical audit log of online/offline transitions.
 
 ---
@@ -113,7 +110,6 @@ Local settings are stored in `~/.io-agent/config.json` (Windows: `%USERPROFILE%\
   "file_share_port": 8787,
   "file_share_dir": "/Users/you/IOShared",
   "sound_enabled": true,
-  "allow_remote_power": true,
   "retention_days": 30,
   "smb_share_name": ""
 }

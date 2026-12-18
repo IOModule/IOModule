@@ -42,7 +42,6 @@ class IOConfig:
     file_share_port: int = DEFAULT_FILE_SHARE_PORT
     file_share_dir: str = field(default_factory=lambda: str(get_default_share_dir()))
     sound_enabled: bool = True
-    allow_remote_power: bool = True
     retention_days: int = DEFAULT_RETENTION_DAYS
     smb_share_name: str = ""
     github_repo: str = ""

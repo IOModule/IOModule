@@ -269,10 +269,6 @@ class TestIOModule(unittest.TestCase):
             # Send a direct reply back to the Pi
             send_res = agent.send_message("Got it!", "pi_zero_w", "LivingRoom-PiZeroW")
             self.assertTrue(send_res["ok"])
-            # Send a preset restart command to the Pi
-            cmd_res = agent.send_preset_command("restart", "pi_zero_w", "LivingRoom-PiZeroW")
-            self.assertTrue(cmd_res["ok"])
-            self.assertIn("LivingRoom-PiZeroW", cmd_res["sent_to"])
 
             # Verify icon generation if Pillow is installed
             img = create_io_icon("alert", size=64, unread_dot=True)
@@ -290,7 +286,6 @@ class TestIOModule(unittest.TestCase):
             fake_db.set_document("io_messages", "old_msg", {"message_id": "old_msg", "timestamp": old_ts, "text": "old"})
             fake_db.set_document("io_messages", "fresh_msg", {"message_id": "fresh_msg", "timestamp": fresh_ts, "text": "fresh"})
             fake_db.set_document("io_events", "old_evt", {"timestamp": old_ts, "detail": "old"})
-            fake_db.set_document("io_commands", "old_cmd", {"command_id": "old_cmd", "timestamp": old_ts})
 
             cfg = IOConfig(
                 device_id="cleanup_dev",
@@ -301,7 +296,7 @@ class TestIOModule(unittest.TestCase):
             )
             agent = IOAgent(config=cfg, firestore=fake_db)
             stats = agent.cleanup_expired_data()
-            self.assertEqual(stats["deleted"], 3)
+            self.assertEqual(stats["deleted"], 2)
             self.assertIsNone(fake_db.get_document("io_messages", "old_msg"))
             self.assertIsNotNone(fake_db.get_document("io_messages", "fresh_msg"))
 

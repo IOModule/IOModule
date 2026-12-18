@@ -6,8 +6,8 @@ Features:
 - Live list of all online (and saved) IO devices with Online Date & Time
 - Left-click on any device name -> floating System Resource Popup right near
   the clicked name (CPU, RAM, Disk, Temp, IP, Uptime + quick File Share buttons)
-- Right-click (or Ctrl+Click on macOS) on any device name -> preset command menu:
-  Restart, Shutdown, Open File Sharing (Web & SMB), Direct Message, Broadcast to ALL
+- Right-click (or Ctrl+Click on macOS) on any device name -> quick actions menu:
+  System Resources, Open File Sharing (Web & SMB), Direct Message, Broadcast to ALL
 - Notification popups near the clock with inline Quick Reply box (individual or ALL)
 - Dedicated Messages & Broadcast tab with reply box for any single device or ALL devices
 """
@@ -762,7 +762,7 @@ class IOAppUI:
 
         tk.Label(
             self.devices_frame,
-            text="Left-click a device for System Resources  •  Right-click for Preset Commands",
+            text="Left-click a device for System Resources  •  Right-click for Actions",
             fg=TEXT_MUTED,
             bg=BG_MAIN,
             font=(f, 8),
@@ -1041,30 +1041,6 @@ class IOAppUI:
         except Exception as exc:
             messagebox.showerror("SMB Share Error", str(exc), parent=self.root)
 
-    def _send_power_command(self, action: str, target_id: str, target_name: str) -> None:
-        scope = "ALL online devices" if target_id == "ALL" else target_name
-        confirmed = messagebox.askyesno(
-            f"Confirm {action.title()}",
-            f"Are you sure you want to {action.upper()} {scope}?",
-            icon="warning",
-            parent=self.root,
-        )
-        if not confirmed:
-            return
-        try:
-            res = self.ipc.post(
-                "/send_command",
-                {
-                    "command": action,
-                    "target_device_id": target_id,
-                    "target_device_name": target_name,
-                },
-            )
-            if not res.get("ok"):
-                messagebox.showerror("Command Failed", str(res.get("error") or res.get("detail") or "Error"), parent=self.root)
-        except Exception as exc:
-            messagebox.showerror("Command Error", str(exc), parent=self.root)
-
     def _send_message(self, text: str, to_device_id: str, to_device_name: str) -> None:
         try:
             res = self.ipc.post(
@@ -1134,24 +1110,6 @@ class IOAppUI:
         menu.add_command(
             label="📢 Broadcast Message to ALL Devices",
             command=self._open_broadcast_compose,
-        )
-        menu.add_separator()
-        menu.add_command(
-            label=f"🔄 Restart {dev_name}",
-            command=lambda: self._send_power_command("restart", dev_id, dev_name),
-        )
-        menu.add_command(
-            label=f"⏻ Shutdown {dev_name}",
-            command=lambda: self._send_power_command("shutdown", dev_id, dev_name),
-        )
-        menu.add_separator()
-        menu.add_command(
-            label="🔄 Restart ALL Online Devices",
-            command=lambda: self._send_power_command("restart", "ALL", "ALL Devices"),
-        )
-        menu.add_command(
-            label="⏻ Shutdown ALL Online Devices",
-            command=lambda: self._send_power_command("shutdown", "ALL", "ALL Devices"),
         )
 
         try:

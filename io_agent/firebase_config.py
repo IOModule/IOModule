@@ -13,5 +13,4 @@ FIREBASE_CONFIG = {
 # Firestore collection names
 COLLECTION_DEVICES = "io_devices"
 COLLECTION_MESSAGES = "io_messages"
-COLLECTION_COMMANDS = "io_commands"
 COLLECTION_EVENTS = "io_events"
