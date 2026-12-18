@@ -549,7 +549,12 @@ class IOAppUI:
         self.ipc = ipc
         self.font = _font_family()
         self._signal_file = get_data_dir() / "ui_show.signal"
-        self._last_signal_mtime = 0.0
+        try:
+            self._last_signal_mtime = (
+                self._signal_file.stat().st_mtime if self._signal_file.exists() else 0.0
+            )
+        except Exception:
+            self._last_signal_mtime = 0.0
         self._active_popover: Optional[ResourcePopover] = None
         self._active_about: Optional[AboutDialog] = None
         self._active_toasts: List[NotificationToast] = []
