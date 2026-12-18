@@ -3,7 +3,7 @@
 APP_NAME = "IO"
 APP_TITLE = "IO Multi-Platform Agent"
 APP_AUTHOR = "nelhorr"
-__version__ = "1.0.1"
+__version__ = "1.0.2"
 RELEASE_DATE = "2026-12-18"
 
 GITHUB_OWNER = "IOModule"
@@ -11,6 +11,15 @@ GITHUB_REPO_NAME = "IOModule"
 GITHUB_REPO = f"{GITHUB_OWNER}/{GITHUB_REPO_NAME}"
 GITHUB_URL = f"https://github.com/{GITHUB_REPO}"
 DEFAULT_FILE_SHARE_PORT = 8787
-HEARTBEAT_INTERVAL_SEC = 10
-POLL_INTERVAL_SEC = 3
-ONLINE_TIMEOUT_SEC = 40
+
+# Firebase Spark (Free Tier) optimized intervals:
+# - Heartbeat every 60s = ~1,440 writes/day per device (10+ devices fit in 20k/day)
+# - Idle poll every 15s using incremental timestamp queries (reads only NEW docs)
+# - Active poll every 4s while the IO dashboard window is visibly open
+HEARTBEAT_INTERVAL_SEC = 60
+POLL_INTERVAL_SEC = 15
+POLL_INTERVAL_ACTIVE_SEC = 4
+DEVICE_REFRESH_IDLE_SEC = 45
+ONLINE_TIMEOUT_SEC = 150
+DEFAULT_RETENTION_DAYS = 30
+CLEANUP_INTERVAL_SEC = 12 * 3600

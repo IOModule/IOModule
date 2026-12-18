@@ -32,9 +32,12 @@ from .version import (
     APP_AUTHOR,
     APP_NAME,
     APP_TITLE,
+    CLEANUP_INTERVAL_SEC,
+    DEVICE_REFRESH_IDLE_SEC,
     GITHUB_URL,
     HEARTBEAT_INTERVAL_SEC,
     ONLINE_TIMEOUT_SEC,
+    POLL_INTERVAL_ACTIVE_SEC,
     POLL_INTERVAL_SEC,
     RELEASE_DATE,
     __version__,
@@ -83,11 +86,16 @@ class IOAgent:
         self.last_error: str = ""
         self.activity_until: float = 0.0
 
-        # Tracking sets to avoid duplicate notifications/executions
+        # Tracking sets & incremental cursors (keeps Firebase free-tier reads minimal)
         self._seen_message_ids: set = set()
         self._seen_command_ids: set = set()
         self._known_online_ids: Dict[str, bool] = {}
         self._initial_sync_done: bool = False
+        self._last_msg_ts: int = 0
+        self._last_cmd_ts: int = max(0, self.started_ts - 5)
+        self._last_devices_fetch_ts: float = 0.0
+        self._ui_active_until: float = 0.0
+        self._last_cleanup_ts: float = 0.0
 
         # Sub-services
         self.file_share: Optional[FileShareServer] = None
@@ -129,9 +137,13 @@ class IOAgent:
         poll_thread = threading.Thread(
             target=self._poll_loop, name="IOPollLoop", daemon=True
         )
-        self._threads = [hb_thread, poll_thread]
+        cleanup_thread = threading.Thread(
+            target=self._cleanup_loop, name="IOCleanupLoop", daemon=True
+        )
+        self._threads = [hb_thread, poll_thread, cleanup_thread]
         hb_thread.start()
         poll_thread.start()
+        cleanup_thread.start()
 
         # Log startup event in background
         threading.Thread(
@@ -245,15 +257,117 @@ class IOAgent:
                 self.sync_once()
             except Exception as exc:
                 logger.debug("Sync error: %s", exc)
-            self._stop_event.wait(POLL_INTERVAL_SEC)
+            interval = (
+                POLL_INTERVAL_ACTIVE_SEC
+                if time.time() < self._ui_active_until
+                else POLL_INTERVAL_SEC
+            )
+            self._stop_event.wait(interval)
 
-    def sync_once(self) -> None:
-        """Fetch latest devices, messages, and commands from Cloud Firestore."""
-        now = int(time.time())
+    def _cleanup_loop(self) -> None:
+        # Wait briefly after startup, then purge expired docs periodically
+        if self._stop_event.wait(25.0):
+            return
+        while not self._stop_event.is_set():
+            try:
+                self.cleanup_expired_data()
+            except Exception as exc:
+                logger.debug("Auto-cleanup skipped: %s", exc)
+            self._stop_event.wait(CLEANUP_INTERVAL_SEC)
+
+    def cleanup_expired_data(self) -> Dict[str, int]:
+        """Auto-delete messages, commands, and events older than config.retention_days."""
+        days = int(getattr(self.config, "retention_days", 0) or 0)
+        if days <= 0:
+            return {"deleted": 0}
+        cutoff = int(time.time()) - (days * 86400)
+        deleted_total = 0
+        for col in (COLLECTION_MESSAGES, COLLECTION_COMMANDS, COLLECTION_EVENTS):
+            try:
+                expired = self.firestore.query_older_than(col, "timestamp", cutoff, limit=50)
+            except FirestoreError:
+                continue
+            for doc in expired:
+                doc_id = str(doc.get("_doc_id") or "")
+                if not doc_id:
+                    continue
+                try:
+                    self.firestore.delete_document(col, doc_id)
+                    deleted_total += 1
+                except FirestoreError:
+                    pass
+        self._last_cleanup_ts = time.time()
+        if deleted_total > 0:
+            logger.info("Auto-cleanup purged %d expired Firebase record(s) older than %dd.", deleted_total, days)
+        return {"deleted": deleted_total, "retention_days": days}
+
+    def clear_all_messages(self) -> Dict[str, Any]:
+        """Delete all stored messages from Firebase and clear local history."""
+        deleted = 0
         try:
-            raw_devices = self.firestore.list_documents(COLLECTION_DEVICES)
-            raw_messages = self.firestore.list_documents(COLLECTION_MESSAGES)
-            raw_commands = self.firestore.list_documents(COLLECTION_COMMANDS)
+            docs = self.firestore.list_documents(COLLECTION_MESSAGES)
+            for doc in docs:
+                doc_id = str(doc.get("_doc_id") or doc.get("message_id") or "")
+                if doc_id:
+                    self.firestore.delete_document(COLLECTION_MESSAGES, doc_id)
+                    deleted += 1
+        except FirestoreError as exc:
+            return {"ok": False, "error": str(exc), "deleted": deleted}
+
+        now = int(time.time())
+        with self._lock:
+            self.messages = []
+            self._seen_message_ids.clear()
+            self._last_msg_ts = now
+            self.unread_count = 0
+        self._notify_state_change()
+        return {"ok": True, "deleted": deleted}
+
+    def sync_once(self, force_devices: bool = False) -> None:
+        """Incrementally fetch latest devices, NEW messages, and NEW commands from Firestore."""
+        now = int(time.time())
+        now_f = time.time()
+        ui_active = now_f < self._ui_active_until
+        should_fetch_devices = (
+            (not self._initial_sync_done)
+            or force_devices
+            or ui_active
+            or (now_f - self._last_devices_fetch_ts >= DEVICE_REFRESH_IDLE_SEC)
+        )
+
+        try:
+            raw_devices = (
+                self.firestore.list_documents(COLLECTION_DEVICES)
+                if should_fetch_devices
+                else None
+            )
+            if not self._initial_sync_done:
+                days = int(getattr(self.config, "retention_days", 30) or 30)
+                msg_since = max(0, now - (days * 86400)) if days > 0 else 0
+                raw_messages = self.firestore.query_since(
+                    COLLECTION_MESSAGES, "timestamp", msg_since, limit=100
+                )
+                raw_commands = self.firestore.query_since(
+                    COLLECTION_COMMANDS, "timestamp", self._last_cmd_ts, limit=50
+                )
+            else:
+                # Avoid missing same-second messages while still returning 0 docs when quiet
+                msg_cursor = (
+                    max(0, self._last_msg_ts - 1)
+                    if (now - self._last_msg_ts) < 3
+                    else self._last_msg_ts
+                )
+                cmd_cursor = (
+                    max(0, self._last_cmd_ts - 1)
+                    if (now - self._last_cmd_ts) < 3
+                    else self._last_cmd_ts
+                )
+                raw_messages = self.firestore.query_since(
+                    COLLECTION_MESSAGES, "timestamp", msg_cursor, limit=50
+                )
+                raw_commands = self.firestore.query_since(
+                    COLLECTION_COMMANDS, "timestamp", cmd_cursor, limit=25
+                )
         except FirestoreError as exc:
             with self._lock:
                 self.firebase_connected = False
@@ -261,111 +375,123 @@ class IOAgent:
             self._notify_state_change()
             return
 
-        # 1. Process devices and compute live online status
-        processed_devices: List[Dict[str, Any]] = []
         new_toasts: List[Dict[str, Any]] = []
         sound_needed = False
 
-        for doc in raw_devices:
-            dev_id = str(doc.get("device_id") or doc.get("_doc_id") or "")
-            if not dev_id:
-                continue
-            last_seen = int(doc.get("last_seen_ts") or 0)
-            is_online = bool(doc.get("online", False)) and (now - last_seen <= ONLINE_TIMEOUT_SEC)
-            doc["device_id"] = dev_id
-            doc["is_online"] = is_online
-            doc["is_self"] = dev_id == self.config.device_id
-            processed_devices.append(doc)
+        # 1. Process devices and compute live online status
+        processed_devices: Optional[List[Dict[str, Any]]] = None
+        if raw_devices is not None:
+            self._last_devices_fetch_ts = now_f
+            processed_devices = []
+            for doc in raw_devices:
+                dev_id = str(doc.get("device_id") or doc.get("_doc_id") or "")
+                if not dev_id:
+                    continue
+                last_seen = int(doc.get("last_seen_ts") or 0)
+                is_online = bool(doc.get("online", False)) and (now - last_seen <= ONLINE_TIMEOUT_SEC)
+                doc["device_id"] = dev_id
+                doc["is_online"] = is_online
+                doc["is_self"] = dev_id == self.config.device_id
+                processed_devices.append(doc)
 
-            # Detect presence transitions for peer devices after initial sync
-            if self._initial_sync_done and dev_id != self.config.device_id:
-                prev = self._known_online_ids.get(dev_id)
-                dev_name = str(doc.get("device_name") or dev_id)
-                if prev is False and is_online:
-                    new_toasts.append(
-                        {
-                            "id": uuid.uuid4().hex[:10],
-                            "kind": "presence",
-                            "title": f"{dev_name} is Online",
-                            "body": f"{doc.get('os_name', '')} • {doc.get('online_since_str', _fmt_time(now))}",
-                            "from_device_id": dev_id,
-                            "from_device_name": dev_name,
-                            "is_broadcast": False,
-                            "time_str": _fmt_time(now),
-                            "can_reply": True,
-                        }
-                    )
-                elif prev is None and is_online:
-                    new_toasts.append(
-                        {
-                            "id": uuid.uuid4().hex[:10],
-                            "kind": "presence",
-                            "title": f"New Device Online: {dev_name}",
-                            "body": f"{doc.get('os_name', '')} joined at {_fmt_time(now)}",
-                            "from_device_id": dev_id,
-                            "from_device_name": dev_name,
-                            "is_broadcast": False,
-                            "time_str": _fmt_time(now),
-                            "can_reply": True,
-                        }
-                    )
-            self._known_online_ids[dev_id] = is_online
+                # Detect presence transitions for peer devices after initial sync
+                if self._initial_sync_done and dev_id != self.config.device_id:
+                    prev = self._known_online_ids.get(dev_id)
+                    dev_name = str(doc.get("device_name") or dev_id)
+                    if prev is False and is_online:
+                        new_toasts.append(
+                            {
+                                "id": uuid.uuid4().hex[:10],
+                                "kind": "presence",
+                                "title": f"{dev_name} is Online",
+                                "body": f"{doc.get('os_name', '')} • {doc.get('online_since_str', _fmt_time(now))}",
+                                "from_device_id": dev_id,
+                                "from_device_name": dev_name,
+                                "is_broadcast": False,
+                                "time_str": _fmt_time(now),
+                                "can_reply": True,
+                            }
+                        )
+                    elif prev is None and is_online:
+                        new_toasts.append(
+                            {
+                                "id": uuid.uuid4().hex[:10],
+                                "kind": "presence",
+                                "title": f"New Device Online: {dev_name}",
+                                "body": f"{doc.get('os_name', '')} joined at {_fmt_time(now)}",
+                                "from_device_id": dev_id,
+                                "from_device_name": dev_name,
+                                "is_broadcast": False,
+                                "time_str": _fmt_time(now),
+                                "can_reply": True,
+                            }
+                        )
+                self._known_online_ids[dev_id] = is_online
 
-        processed_devices.sort(
-            key=lambda d: (
-                not d.get("is_online", False),
-                not d.get("is_self", False),
-                str(d.get("device_name", "")).lower(),
+            processed_devices.sort(
+                key=lambda d: (
+                    not d.get("is_online", False),
+                    not d.get("is_self", False),
+                    str(d.get("device_name", "")).lower(),
+                )
             )
-        )
 
-        # 2. Process messages relevant to this device
-        relevant_msgs: List[Dict[str, Any]] = []
+        # 2. Merge newly fetched messages incrementally
+        new_relevant_msgs: List[Dict[str, Any]] = []
+        max_msg_ts = self._last_msg_ts
         for msg in raw_messages:
             msg_id = str(msg.get("message_id") or msg.get("_doc_id") or "")
             if not msg_id:
                 continue
             msg["message_id"] = msg_id
+            ts = int(msg.get("timestamp") or 0)
+            if ts > max_msg_ts:
+                max_msg_ts = ts
             to_id = str(msg.get("to_device_id") or "ALL")
             from_id = str(msg.get("from_device_id") or "")
+            if msg_id in self._seen_message_ids:
+                continue
+            self._seen_message_ids.add(msg_id)
             if to_id not in ("ALL", self.config.device_id) and from_id != self.config.device_id:
                 continue
-            relevant_msgs.append(msg)
+            new_relevant_msgs.append(msg)
 
-            ts = int(msg.get("timestamp") or 0)
-            if msg_id not in self._seen_message_ids:
-                self._seen_message_ids.add(msg_id)
-                # Alert on incoming messages sent after initial sync (or recent unread from another device)
-                if self._initial_sync_done and from_id != self.config.device_id and (now - ts <= 120):
-                    is_bc = to_id == "ALL"
-                    sender = str(msg.get("from_device_name") or "Unknown Device")
-                    new_toasts.append(
-                        {
-                            "id": msg_id,
-                            "kind": "message",
-                            "title": f"{'Broadcast' if is_bc else 'Message'} from {sender}",
-                            "body": str(msg.get("text") or ""),
-                            "from_device_id": from_id,
-                            "from_device_name": sender,
-                            "is_broadcast": is_bc,
-                            "time_str": str(msg.get("time_str") or _fmt_time(ts)),
-                            "can_reply": True,
-                        }
-                    )
-                    sound_needed = True
+            # Alert on incoming messages sent after initial sync
+            if self._initial_sync_done and from_id != self.config.device_id and (now - ts <= 180):
+                is_bc = to_id == "ALL"
+                sender = str(msg.get("from_device_name") or "Unknown Device")
+                new_toasts.append(
+                    {
+                        "id": msg_id,
+                        "kind": "message",
+                        "title": f"{'Broadcast' if is_bc else 'Message'} from {sender}",
+                        "body": str(msg.get("text") or ""),
+                        "from_device_id": from_id,
+                        "from_device_name": sender,
+                        "is_broadcast": is_bc,
+                        "time_str": str(msg.get("time_str") or _fmt_time(ts)),
+                        "can_reply": True,
+                    }
+                )
+                sound_needed = True
 
-        relevant_msgs.sort(key=lambda m: int(m.get("timestamp") or 0))
-        relevant_msgs = relevant_msgs[-100:]
+        if max_msg_ts > self._last_msg_ts:
+            self._last_msg_ts = max_msg_ts
+        elif not self._initial_sync_done:
+            self._last_msg_ts = max(0, now - 5)
 
         # 3. Process incoming remote commands targeting this device
         commands_to_run: List[Dict[str, Any]] = []
+        max_cmd_ts = self._last_cmd_ts
         for cmd in raw_commands:
             cmd_id = str(cmd.get("command_id") or cmd.get("_doc_id") or "")
+            ts = int(cmd.get("timestamp") or 0)
+            if ts > max_cmd_ts:
+                max_cmd_ts = ts
             if not cmd_id or cmd_id in self._seen_command_ids:
                 continue
             target_id = str(cmd.get("target_device_id") or "")
             status = str(cmd.get("status") or "pending")
-            ts = int(cmd.get("timestamp") or 0)
             from_id = str(cmd.get("from_device_id") or "")
 
             self._seen_command_ids.add(cmd_id)
@@ -373,19 +499,26 @@ class IOAgent:
                 continue
             if target_id != self.config.device_id:
                 continue
-            # Never execute stale commands older than startup or >90s old
-            if ts < self.started_ts - 5 or (now - ts) > 90:
+            # Never execute stale commands older than startup or >120s old
+            if ts < self.started_ts - 5 or (now - ts) > 120:
                 continue
             if from_id == self.config.device_id and not cmd.get("allow_self", False):
                 continue
             cmd["command_id"] = cmd_id
             commands_to_run.append(cmd)
 
+        if max_cmd_ts > self._last_cmd_ts:
+            self._last_cmd_ts = max_cmd_ts
+
         with self._lock:
             self.firebase_connected = True
             self.last_error = ""
-            self.devices = processed_devices
-            self.messages = relevant_msgs
+            if processed_devices is not None:
+                self.devices = processed_devices
+            if new_relevant_msgs:
+                merged = self.messages + new_relevant_msgs
+                merged.sort(key=lambda m: int(m.get("timestamp") or 0))
+                self.messages = merged[-100:]
             if new_toasts:
                 self.pending_toasts.extend(new_toasts)
                 self.unread_count += len(new_toasts)
@@ -574,6 +707,7 @@ class IOAgent:
                 "file_share_port": self.active_file_share_port,
                 "file_share_dir": self.config.file_share_dir,
                 "sound_enabled": self.config.sound_enabled,
+                "retention_days": int(getattr(self.config, "retention_days", 30) or 0),
                 "firebase_connected": self.firebase_connected,
                 "last_error": self.last_error,
                 "unread_count": self.unread_count,
@@ -587,7 +721,13 @@ class IOAgent:
     def _handle_ipc(self, path: str, body: Dict[str, Any]) -> Dict[str, Any]:
         if path.startswith("/state"):
             consume = "consume=1" in path
+            if "active=1" in path:
+                self._ui_active_until = time.time() + 12.0
             return self.get_snapshot(consume_toasts=consume)
+        if path == "/clear_messages":
+            return self.clear_all_messages()
+        if path == "/cleanup_expired":
+            return self.cleanup_expired_data()
         if path == "/send_message":
             return self.send_message(
                 text=str(body.get("text") or ""),
@@ -604,7 +744,7 @@ class IOAgent:
             self.clear_unread()
             return {"ok": True}
         if path == "/refresh":
-            threading.Thread(target=self.sync_once, daemon=True).start()
+            threading.Thread(target=self.sync_once, kwargs={"force_devices": True}, daemon=True).start()
             threading.Thread(target=self.publish_heartbeat, daemon=True).start()
             return {"ok": True}
         if path == "/open_web_share":

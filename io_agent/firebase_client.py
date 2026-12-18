@@ -156,7 +156,7 @@ class FirestoreClient:
         path: str,
         body: Optional[Dict[str, Any]] = None,
         params: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
+    ) -> Any:
         query: List[Tuple[str, str]] = [("key", self.api_key)]
         if params:
             for k, v in params.items():
@@ -166,8 +166,11 @@ class FirestoreClient:
                 elif v is not None:
                     query.append((k, str(v)))
         qs = urllib.parse.urlencode(query)
-        clean_path = path.lstrip("/")
-        url = f"{self.base_url}/{clean_path}?{qs}" if clean_path else f"{self.base_url}?{qs}"
+        if path.startswith(":"):
+            url = f"{self.base_url}{path}?{qs}"
+        else:
+            clean_path = path.lstrip("/")
+            url = f"{self.base_url}/{clean_path}?{qs}" if clean_path else f"{self.base_url}?{qs}"
 
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         token = self._try_anonymous_auth()
@@ -259,6 +262,76 @@ class FirestoreClient:
             if not page_token or len(docs) >= 300:
                 break
         return docs
+
+    def _run_structured_query(
+        self,
+        collection: str,
+        field: str,
+        op: str,
+        value: Any,
+        direction: str = "ASCENDING",
+        limit: int = 100,
+    ) -> List[Dict[str, Any]]:
+        """Run a single-field Firestore structuredQuery (uses automatic indexes)."""
+        body = {
+            "structuredQuery": {
+                "from": [{"collectionId": collection}],
+                "where": {
+                    "fieldFilter": {
+                        "field": {"fieldPath": field},
+                        "op": op,
+                        "value": _encode_value(value),
+                    }
+                },
+                "orderBy": [
+                    {"field": {"fieldPath": field}, "direction": direction}
+                ],
+                "limit": int(limit),
+            }
+        }
+        resp = self._request("POST", ":runQuery", body=body)
+        if not isinstance(resp, list):
+            return []
+        docs: List[Dict[str, Any]] = []
+        for entry in resp:
+            doc = entry.get("document")
+            if doc:
+                docs.append(decode_document(doc))
+        return docs
+
+    def query_since(
+        self,
+        collection: str,
+        field: str,
+        min_value: int,
+        limit: int = 100,
+    ) -> List[Dict[str, Any]]:
+        """Fetch only documents where field > min_value (saves Firebase read quota)."""
+        return self._run_structured_query(
+            collection=collection,
+            field=field,
+            op="GREATER_THAN",
+            value=int(min_value),
+            direction="ASCENDING",
+            limit=limit,
+        )
+
+    def query_older_than(
+        self,
+        collection: str,
+        field: str,
+        max_value: int,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        """Fetch expired documents where field < max_value for automatic cleanup."""
+        return self._run_structured_query(
+            collection=collection,
+            field=field,
+            op="LESS_THAN",
+            value=int(max_value),
+            direction="ASCENDING",
+            limit=limit,
+        )
 
     def delete_document(self, collection: str, doc_id: str) -> None:
         self._request(

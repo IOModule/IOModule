@@ -787,6 +787,32 @@ class IOAppUI:
         f = self.font
         self.messages_frame = tk.Frame(self.content_wrap, bg=BG_MAIN)
 
+        # Messages top toolbar (auto-cleanup badge + manual Clear button)
+        mbar = tk.Frame(self.messages_frame, bg=BG_MAIN)
+        mbar.pack(fill="x", pady=(0, 6))
+        self.retention_lbl = tk.Label(
+            mbar,
+            text="Auto-cleanup: 30 days",
+            fg=TEXT_MUTED,
+            bg=BG_MAIN,
+            font=(f, 8),
+            anchor="w",
+        )
+        self.retention_lbl.pack(side="left")
+
+        tk.Button(
+            mbar,
+            text="🗑 Clear Messages",
+            command=self._clear_all_messages,
+            bg=BG_CARD,
+            fg=ACCENT_RED,
+            relief="flat",
+            padx=8,
+            pady=2,
+            font=(f, 8, "bold"),
+            cursor="hand2",
+        ).pack(side="right")
+
         # Messages feed
         self.msg_text = tk.Text(
             self.messages_frame,
@@ -922,6 +948,22 @@ class IOAppUI:
             self.ipc.post("/refresh")
         except Exception:
             pass
+
+    def _clear_all_messages(self) -> None:
+        confirmed = messagebox.askyesno(
+            "Clear All Messages",
+            "Delete all stored messages from Firebase for all devices?",
+            icon="warning",
+            parent=self.root,
+        )
+        if not confirmed:
+            return
+        try:
+            res = self.ipc.post("/clear_messages")
+            if not res.get("ok"):
+                messagebox.showerror("Clear Failed", str(res.get("error") or "Error"), parent=self.root)
+        except Exception as exc:
+            messagebox.showerror("Clear Error", str(exc), parent=self.root)
 
     def _open_my_share(self) -> None:
         try:
@@ -1274,11 +1316,18 @@ class IOAppUI:
     def _poll_ipc(self) -> None:
         self._check_show_signal()
         try:
-            snap = self.ipc.get("/state?consume=1")
+            is_visible = self.root.state() == "normal"
+            endpoint = "/state?consume=1&active=1" if is_visible else "/state?consume=1"
+            snap = self.ipc.get(endpoint)
             self._ipc_failures = 0
             prev_devs = self._snapshot.get("devices")
             prev_msgs = self._snapshot.get("messages")
             self._snapshot = snap
+
+            ret_days = int(snap.get("retention_days") or 0)
+            self.retention_lbl.configure(
+                text=f"Auto-cleanup: {ret_days} days" if ret_days > 0 else "Auto-cleanup: Off"
+            )
 
             # Update header
             dev_name = str(snap.get("device_name") or "IO Agent")

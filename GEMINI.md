@@ -8,8 +8,8 @@ description: Project memory and architecture reference for the IO Multi-Platform
 - **Author**: `nelhorr`
 - **Local Repo Path**: `/Users/nelhorr/IOModule`
 - **GitHub Repository**: `https://github.com/IOModule/IOModule` (`origin` -> `main`)
-- **Current Version**: `v1.0.1` (released `2026-12-18`, tracked in `io_agent/version.py`)
-- **Firebase Project**: `io-agent-8ecf5` (Cloud Firestore REST API, configured in `io_agent/firebase_config.py`)
+- **Current Version**: `v1.0.2` (released `2026-12-18`, tracked in `io_agent/version.py`)
+- **Firebase Project**: `io-agent-8ecf5` (Cloud Firestore REST API with incremental `runQuery` + 30-day auto-cleanup, configured in `io_agent/firebase_config.py`)
   - Collections: `io_devices`, `io_messages`, `io_commands`, `io_events`
 
 ## Target Platforms (Must Always Remain Compatible)

@@ -225,7 +225,7 @@ if [[ "${OS_KERNEL}" == "Darwin" ]]; then
   <key>CFBundleIdentifier</key>
   <string>com.iomodule.io</string>
   <key>CFBundleVersion</key>
-  <string>1.0.1</string>
+  <string>1.0.2</string>
   <key>CFBundleExecutable</key>
   <string>IO</string>
   <key>LSUIElement</key>

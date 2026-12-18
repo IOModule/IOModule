@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from .version import DEFAULT_FILE_SHARE_PORT
+from .version import DEFAULT_FILE_SHARE_PORT, DEFAULT_RETENTION_DAYS
 
 
 def get_data_dir() -> Path:
@@ -43,6 +43,7 @@ class IOConfig:
     file_share_dir: str = field(default_factory=lambda: str(get_default_share_dir()))
     sound_enabled: bool = True
     allow_remote_power: bool = True
+    retention_days: int = DEFAULT_RETENTION_DAYS
     smb_share_name: str = ""
     github_repo: str = ""
 

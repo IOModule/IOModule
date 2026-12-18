@@ -69,6 +69,37 @@ class FakeFirestore:
             out.append(item)
         return out
 
+    def query_since(
+        self,
+        collection: str,
+        field: str,
+        min_value: int,
+        limit: int = 100,
+    ) -> List[Dict[str, Any]]:
+        docs = [
+            d for d in self.list_documents(collection)
+            if int(d.get(field) or 0) > int(min_value)
+        ]
+        docs.sort(key=lambda d: int(d.get(field) or 0))
+        return docs[:limit]
+
+    def query_older_than(
+        self,
+        collection: str,
+        field: str,
+        max_value: int,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        docs = [
+            d for d in self.list_documents(collection)
+            if int(d.get(field) or 0) < int(max_value)
+        ]
+        docs.sort(key=lambda d: int(d.get(field) or 0))
+        return docs[:limit]
+
+    def delete_document(self, collection: str, doc_id: str) -> None:
+        self.collections.get(collection, {}).pop(doc_id, None)
+
 
 class TestIOModule(unittest.TestCase):
     def test_firestore_codec_roundtrip(self) -> None:
@@ -185,8 +216,9 @@ class TestIOModule(unittest.TestCase):
             self.assertTrue(snap["firebase_connected"])
             self.assertEqual(snap["online_count"], 1)
             self.assertEqual(snap["author"], "nelhorr")
-            self.assertEqual(snap["version"], "1.0.1")
+            self.assertEqual(snap["version"], "1.0.2")
             self.assertEqual(snap["release_date"], "2026-12-18")
+            self.assertEqual(snap["retention_days"], 30)
             self.assertEqual(agent.get_tray_state(), "online")
 
             # Simulate a peer Raspberry Pi Zero W coming online & sending a broadcast
@@ -222,7 +254,7 @@ class TestIOModule(unittest.TestCase):
                 },
             )
 
-            agent.sync_once()
+            agent.sync_once(force_devices=True)
             snap2 = agent.get_snapshot(consume_toasts=True)
             self.assertEqual(snap2["online_count"], 2)
             # Both new peer online + broadcast message should trigger alert state
@@ -246,6 +278,38 @@ class TestIOModule(unittest.TestCase):
             img = create_io_icon("alert", size=64, unread_dot=True)
             if img is not None:
                 self.assertEqual(img.size, (64, 64))
+
+    def test_auto_cleanup_and_clear_messages(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["IO_AGENT_HOME"] = tmp
+            fake_db = FakeFirestore()
+            now = int(time.time())
+            old_ts = now - (45 * 86400)  # 45 days old (expired for 30d retention)
+            fresh_ts = now - 60
+
+            fake_db.set_document("io_messages", "old_msg", {"message_id": "old_msg", "timestamp": old_ts, "text": "old"})
+            fake_db.set_document("io_messages", "fresh_msg", {"message_id": "fresh_msg", "timestamp": fresh_ts, "text": "fresh"})
+            fake_db.set_document("io_events", "old_evt", {"timestamp": old_ts, "detail": "old"})
+            fake_db.set_document("io_commands", "old_cmd", {"command_id": "old_cmd", "timestamp": old_ts})
+
+            cfg = IOConfig(
+                device_id="cleanup_dev",
+                device_name="Cleanup-Node",
+                file_share_enabled=False,
+                sound_enabled=False,
+                retention_days=30,
+            )
+            agent = IOAgent(config=cfg, firestore=fake_db)
+            stats = agent.cleanup_expired_data()
+            self.assertEqual(stats["deleted"], 3)
+            self.assertIsNone(fake_db.get_document("io_messages", "old_msg"))
+            self.assertIsNotNone(fake_db.get_document("io_messages", "fresh_msg"))
+
+            # Manual clear all messages
+            res = agent.clear_all_messages()
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["deleted"], 1)
+            self.assertEqual(len(fake_db.list_documents("io_messages")), 0)
 
 
 if __name__ == "__main__":

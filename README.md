@@ -114,6 +114,7 @@ Local settings are stored in `~/.io-agent/config.json` (Windows: `%USERPROFILE%\
   "file_share_dir": "/Users/you/IOShared",
   "sound_enabled": true,
   "allow_remote_power": true,
+  "retention_days": 30,
   "smb_share_name": ""
 }
 ```
@@ -136,5 +137,5 @@ CLI flags (`IO` or `python io_launcher.py`):
 ## About
 
 **IO Multi-Platform Agent** — Created by **nelhorr**  
-Version: **v1.0.1** • Release Date: **2026-12-18**  
+Version: **v1.0.2** • Release Date: **2026-12-18**  
 Repository: **`https://github.com/IOModule/IOModule`**
