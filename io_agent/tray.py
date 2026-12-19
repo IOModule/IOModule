@@ -22,7 +22,7 @@ from typing import Optional
 from .agent import IOAgent, setup_logging
 from .commands import open_local_folder
 from .config import IOConfig, get_data_dir
-from .icons import create_io_icon
+from .icons import create_io_icon, ensure_linux_icon_theme, get_icon_theme_name
 from .version import APP_NAME
 
 def _has_gui_display() -> bool:
@@ -102,12 +102,13 @@ def _patch_pystray_gtk() -> None:
 
 
 def _patch_pystray_appindicator() -> None:
-    """Fix pystray AppIndicator icon rendering on strict SNI trays (wf-panel-pi, Cinnamon, Waybar).
+    """Fix pystray AppIndicator icon rendering on Linux panels (wf-panel-pi, Cinnamon, XFCE, Waybar).
 
     Stock pystray writes an extensionless temp file (/tmp/tmpXXXX) and leaves
-    IconThemePath empty. Strict StatusNotifierItem hosts like Raspberry Pi OS
-    wf-panel-pi resolve icons exclusively through Gtk.IconTheme using
-    IconThemePath + <IconName>.png, which makes stock pystray icons invisible.
+    IconThemePath empty. Panels like Raspberry Pi OS wf-panel-pi (set_taskbar_icon)
+    resolve icon names via Gtk.IconTheme.get_default(), which searches
+    ~/.local/share/icons/hicolor/64x64/apps/<name>.png. Pre-installing our static
+    state icons there makes rendering instant, reliable, and cache-friendly.
     """
     try:
         import pystray._appindicator as pai  # type: ignore
@@ -116,65 +117,42 @@ def _patch_pystray_appindicator() -> None:
         if getattr(pai.Icon, "_io_patched", False):
             return
 
-        icon_dir = get_data_dir() / "tray_icons"
-        hicolor_dir = icon_dir / "hicolor"
-        hicolor_apps = hicolor_dir / "64x64" / "apps"
-        hicolor_apps.mkdir(parents=True, exist_ok=True)
-        index_theme = hicolor_dir / "index.theme"
-        if not index_theme.exists():
-            index_theme.write_text(
-                "[Icon Theme]\n"
-                "Name=hicolor\n"
-                "Comment=IO Agent Tray Icons\n"
-                "Directories=64x64/apps\n\n"
-                "[64x64/apps]\n"
-                "Size=64\n"
-                "Context=Applications\n"
-                "Type=Scalable\n"
-                "MinSize=16\n"
-                "MaxSize=256\n",
-                encoding="utf-8",
-            )
-        # Clean up stale icons from any previous crashed runs of older PIDs
-        for folder in (icon_dir, hicolor_apps):
-            for old_file in folder.glob("io-agent-*.png"):
-                try:
-                    old_file.unlink()
-                except Exception:
-                    pass
-
+        icon_dir = ensure_linux_icon_theme()
+        hicolor_apps = icon_dir / "hicolor" / "64x64" / "apps"
         orig_finalize = pai.Icon._finalize
 
         def _write_themed_icon(self) -> None:
             if not self.icon:
                 return
-            hicolor_apps.mkdir(parents=True, exist_ok=True)
+            theme_name = ""
+            info = getattr(self.icon, "info", None)
+            if isinstance(info, dict):
+                theme_name = str(info.get("io_theme_name") or "").strip()
+
+            if theme_name:
+                themed_path = hicolor_apps / f"{theme_name}.png"
+                if not themed_path.exists():
+                    ensure_linux_icon_theme()
+                self._io_icon_dir = str(icon_dir)
+                self._io_icon_name = theme_name
+                self._icon_path = str(themed_path)
+                return
+
+            # Fallback for any custom PIL image without a predefined state name
             seq = getattr(self, "_io_icon_seq", 0) + 1
             self._io_icon_seq = seq
-            name = f"io-agent-{os.getpid()}-{seq}"
-            flat_path = icon_dir / f"{name}.png"
+            name = f"io-agent-custom-{os.getpid()}-{seq}"
             themed_path = hicolor_apps / f"{name}.png"
-            tmp_flat = icon_dir / f".{name}.tmp"
-            tmp_themed = hicolor_apps / f".{name}.tmp"
-            # Write both flat (IconThemePath/<name>.png) and hicolor themed
-            # (IconThemePath/hicolor/64x64/apps/<name>.png) so Gtk.IconTheme.has_icon()
-            # returns True on wf-panel-pi, Waybar, Cinnamon, XFCE, GNOME, and KDE.
-            self.icon.save(str(tmp_themed), "PNG")
-            os.replace(str(tmp_themed), str(themed_path))
-            self.icon.save(str(tmp_flat), "PNG")
-            os.replace(str(tmp_flat), str(flat_path))
-            try:
-                os.utime(str(hicolor_dir), None)
-                os.utime(str(icon_dir), None)
-            except Exception:
-                pass
-
+            flat_path = icon_dir / f"{name}.png"
+            for target in (themed_path, flat_path):
+                tmp = target.parent / f".{name}.tmp"
+                self.icon.save(str(tmp), "PNG")
+                os.replace(str(tmp), str(target))
             history = getattr(self, "_io_icon_history", [])
             history.append((flat_path, themed_path))
-            # Keep last 2 icon pairs briefly so async D-Bus tray hosts never race a deleted file
             while len(history) > 2:
-                stale_flat, stale_themed = history.pop(0)
-                for stale in (stale_flat, stale_themed):
+                sf, st = history.pop(0)
+                for stale in (sf, st):
                     try:
                         stale.unlink(missing_ok=True)
                     except Exception:
@@ -211,7 +189,6 @@ def _patch_pystray_appindicator() -> None:
             _apply_indicator_icon(self)
 
         def _patched_remove_fs_icon(self) -> None:
-            # Managed by _write_themed_icon rotation and _finalize
             return
 
         def _patched_finalize(self) -> None:

@@ -366,6 +366,7 @@ else
 Type=Application
 Name=IO
 Comment=IO Multi-Platform Agent
+Icon=io-agent-online
 Exec=${BIN_DIR}/IO --autostart
 Terminal=false
 Hidden=false
@@ -379,6 +380,7 @@ X-GNOME-Autostart-Delay=4
 Type=Application
 Name=IO
 Comment=IO Multi-Platform Agent
+Icon=io-agent-online
 Exec=${BIN_DIR}/IO --show
 Terminal=false
 Categories=Utility;Network;

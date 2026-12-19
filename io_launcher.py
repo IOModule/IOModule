@@ -168,6 +168,13 @@ def main() -> None:
 
     cfg = _configure_device_name(args.name, interactive=args.setup)
     if args.setup:
+        if platform.system() == "Linux":
+            try:
+                from io_agent.icons import ensure_linux_icon_theme
+
+                ensure_linux_icon_theme()
+            except Exception:
+                pass
         print(f"IO configured for device: {cfg.device_name} (ID: {cfg.device_id})")
         sys.exit(0)
 
