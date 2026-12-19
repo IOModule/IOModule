@@ -325,19 +325,33 @@ X-GNOME-Autostart-enabled=true
   GUI_DISPLAY="${DISPLAY:-}"
   GUI_WAYLAND="${WAYLAND_DISPLAY:-}"
   GUI_DBUS="${DBUS_SESSION_BUS_ADDRESS:-}"
+  GUI_XDG_RUNTIME="${XDG_RUNTIME_DIR:-}"
   HAS_DESKTOP_TARGET=0
 
   if [[ -z "${GUI_DISPLAY}" && -z "${GUI_WAYLAND}" ]]; then
-    SESSION_PID="$(pgrep -u "$(id -u)" -f 'xfce4-session|lxsession|gnome-session|cinnamon-session|mate-session|plasmashell|labwc|wayfire|icewm-session|icewm|openbox' 2>/dev/null | head -n 1 || true)"
-    if [[ -n "${SESSION_PID}" && -r "/proc/${SESSION_PID}/environ" ]]; then
-      while IFS= read -r -d '' kv; do
-        case "${kv}" in
-          DISPLAY=*) GUI_DISPLAY="${kv#DISPLAY=}" ;;
-          WAYLAND_DISPLAY=*) GUI_WAYLAND="${kv#WAYLAND_DISPLAY=}" ;;
-          DBUS_SESSION_BUS_ADDRESS=*) GUI_DBUS="${kv#DBUS_SESSION_BUS_ADDRESS=}" ;;
-        esac
-      done < "/proc/${SESSION_PID}/environ"
-    fi
+    for SESSION_PID in $(pgrep -u "$(id -u)" -f 'wf-panel-pi|pcmanfm-pi|xfce4-panel|xfce4-session|lxpanel|lxsession|gnome-shell|gnome-session|cinnamon|mate-panel|plasmashell|wayfire|labwc|icewm-session|icewm|openbox' 2>/dev/null || true); do
+      if [[ -r "/proc/${SESSION_PID}/environ" ]]; then
+        CAND_DISPLAY=""
+        CAND_WAYLAND=""
+        CAND_DBUS=""
+        CAND_XDG_RUNTIME=""
+        while IFS= read -r -d '' kv; do
+          case "${kv}" in
+            DISPLAY=*) CAND_DISPLAY="${kv#DISPLAY=}" ;;
+            WAYLAND_DISPLAY=*) CAND_WAYLAND="${kv#WAYLAND_DISPLAY=}" ;;
+            DBUS_SESSION_BUS_ADDRESS=*) CAND_DBUS="${kv#DBUS_SESSION_BUS_ADDRESS=}" ;;
+            XDG_RUNTIME_DIR=*) CAND_XDG_RUNTIME="${kv#XDG_RUNTIME_DIR=}" ;;
+          esac
+        done < "/proc/${SESSION_PID}/environ"
+        if [[ -n "${CAND_DISPLAY}" || -n "${CAND_WAYLAND}" ]]; then
+          GUI_DISPLAY="${CAND_DISPLAY}"
+          GUI_WAYLAND="${CAND_WAYLAND}"
+          [[ -n "${CAND_DBUS}" ]] && GUI_DBUS="${CAND_DBUS}"
+          [[ -n "${CAND_XDG_RUNTIME}" ]] && GUI_XDG_RUNTIME="${CAND_XDG_RUNTIME}"
+          break
+        fi
+      fi
+    done
   fi
 
   if command -v systemctl >/dev/null 2>&1 && [[ "$(systemctl get-default 2>/dev/null || true)" == "graphical.target" ]]; then
@@ -356,6 +370,7 @@ X-GNOME-Autostart-enabled=true
     [[ -n "${GUI_DISPLAY}" ]] && GUI_ENV+=("DISPLAY=${GUI_DISPLAY}")
     [[ -n "${GUI_WAYLAND}" ]] && GUI_ENV+=("WAYLAND_DISPLAY=${GUI_WAYLAND}")
     [[ -n "${GUI_DBUS}" ]] && GUI_ENV+=("DBUS_SESSION_BUS_ADDRESS=${GUI_DBUS}")
+    [[ -n "${GUI_XDG_RUNTIME}" ]] && GUI_ENV+=("XDG_RUNTIME_DIR=${GUI_XDG_RUNTIME}")
     env "${GUI_ENV[@]}" \
       nohup "${VENV_DIR}/bin/python" "${INSTALL_DIR}/io_launcher.py" >"${HOME}/.io-agent/tray.log" 2>&1 </dev/null &
     ok "IO Agent started in system tray near the clock!"
