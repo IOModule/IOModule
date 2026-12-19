@@ -117,41 +117,72 @@ def _patch_pystray_appindicator() -> None:
             return
 
         icon_dir = get_data_dir() / "tray_icons"
-        icon_dir.mkdir(parents=True, exist_ok=True)
+        hicolor_dir = icon_dir / "hicolor"
+        hicolor_apps = hicolor_dir / "64x64" / "apps"
+        hicolor_apps.mkdir(parents=True, exist_ok=True)
+        index_theme = hicolor_dir / "index.theme"
+        if not index_theme.exists():
+            index_theme.write_text(
+                "[Icon Theme]\n"
+                "Name=hicolor\n"
+                "Comment=IO Agent Tray Icons\n"
+                "Directories=64x64/apps\n\n"
+                "[64x64/apps]\n"
+                "Size=64\n"
+                "Context=Applications\n"
+                "Type=Scalable\n"
+                "MinSize=16\n"
+                "MaxSize=256\n",
+                encoding="utf-8",
+            )
         # Clean up stale icons from any previous crashed runs of older PIDs
-        for old_file in icon_dir.glob("io-agent-*.png"):
-            try:
-                old_file.unlink()
-            except Exception:
-                pass
+        for folder in (icon_dir, hicolor_apps):
+            for old_file in folder.glob("io-agent-*.png"):
+                try:
+                    old_file.unlink()
+                except Exception:
+                    pass
 
         orig_finalize = pai.Icon._finalize
 
         def _write_themed_icon(self) -> None:
             if not self.icon:
                 return
-            icon_dir.mkdir(parents=True, exist_ok=True)
+            hicolor_apps.mkdir(parents=True, exist_ok=True)
             seq = getattr(self, "_io_icon_seq", 0) + 1
             self._io_icon_seq = seq
             name = f"io-agent-{os.getpid()}-{seq}"
-            path = icon_dir / f"{name}.png"
-            tmp_path = icon_dir / f".{name}.tmp"
-            self.icon.save(str(tmp_path), "PNG")
-            os.replace(str(tmp_path), str(path))
+            flat_path = icon_dir / f"{name}.png"
+            themed_path = hicolor_apps / f"{name}.png"
+            tmp_flat = icon_dir / f".{name}.tmp"
+            tmp_themed = hicolor_apps / f".{name}.tmp"
+            # Write both flat (IconThemePath/<name>.png) and hicolor themed
+            # (IconThemePath/hicolor/64x64/apps/<name>.png) so Gtk.IconTheme.has_icon()
+            # returns True on wf-panel-pi, Waybar, Cinnamon, XFCE, GNOME, and KDE.
+            self.icon.save(str(tmp_themed), "PNG")
+            os.replace(str(tmp_themed), str(themed_path))
+            self.icon.save(str(tmp_flat), "PNG")
+            os.replace(str(tmp_flat), str(flat_path))
+            try:
+                os.utime(str(hicolor_dir), None)
+                os.utime(str(icon_dir), None)
+            except Exception:
+                pass
 
             history = getattr(self, "_io_icon_history", [])
-            history.append(path)
-            # Keep last 2 files briefly so async D-Bus tray hosts never race a deleted file
+            history.append((flat_path, themed_path))
+            # Keep last 2 icon pairs briefly so async D-Bus tray hosts never race a deleted file
             while len(history) > 2:
-                stale = history.pop(0)
-                try:
-                    stale.unlink(missing_ok=True)
-                except Exception:
-                    pass
+                stale_flat, stale_themed = history.pop(0)
+                for stale in (stale_flat, stale_themed):
+                    try:
+                        stale.unlink(missing_ok=True)
+                    except Exception:
+                        pass
             self._io_icon_history = history
             self._io_icon_dir = str(icon_dir)
             self._io_icon_name = name
-            self._icon_path = str(path)
+            self._icon_path = str(themed_path)
 
         def _apply_indicator_icon(self) -> None:
             if not getattr(self, "_io_icon_name", None) and self.icon:
@@ -184,11 +215,12 @@ def _patch_pystray_appindicator() -> None:
             return
 
         def _patched_finalize(self) -> None:
-            for p in getattr(self, "_io_icon_history", []):
-                try:
-                    p.unlink(missing_ok=True)
-                except Exception:
-                    pass
+            for pair in getattr(self, "_io_icon_history", []):
+                for p in pair:
+                    try:
+                        p.unlink(missing_ok=True)
+                    except Exception:
+                        pass
             self._io_icon_history = []
             try:
                 orig_finalize(self)
