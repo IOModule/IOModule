@@ -101,6 +101,110 @@ def _patch_pystray_gtk() -> None:
         pass
 
 
+def _patch_pystray_appindicator() -> None:
+    """Fix pystray AppIndicator icon rendering on strict SNI trays (wf-panel-pi, Cinnamon, Waybar).
+
+    Stock pystray writes an extensionless temp file (/tmp/tmpXXXX) and leaves
+    IconThemePath empty. Strict StatusNotifierItem hosts like Raspberry Pi OS
+    wf-panel-pi resolve icons exclusively through Gtk.IconTheme using
+    IconThemePath + <IconName>.png, which makes stock pystray icons invisible.
+    """
+    try:
+        import pystray._appindicator as pai  # type: ignore
+        import pystray._util.gtk as pgtk  # type: ignore
+
+        if getattr(pai.Icon, "_io_patched", False):
+            return
+
+        icon_dir = get_data_dir() / "tray_icons"
+        icon_dir.mkdir(parents=True, exist_ok=True)
+        # Clean up stale icons from any previous crashed runs of older PIDs
+        for old_file in icon_dir.glob("io-agent-*.png"):
+            try:
+                old_file.unlink()
+            except Exception:
+                pass
+
+        orig_finalize = pai.Icon._finalize
+
+        def _write_themed_icon(self) -> None:
+            if not self.icon:
+                return
+            icon_dir.mkdir(parents=True, exist_ok=True)
+            seq = getattr(self, "_io_icon_seq", 0) + 1
+            self._io_icon_seq = seq
+            name = f"io-agent-{os.getpid()}-{seq}"
+            path = icon_dir / f"{name}.png"
+            tmp_path = icon_dir / f".{name}.tmp"
+            self.icon.save(str(tmp_path), "PNG")
+            os.replace(str(tmp_path), str(path))
+
+            history = getattr(self, "_io_icon_history", [])
+            history.append(path)
+            # Keep last 2 files briefly so async D-Bus tray hosts never race a deleted file
+            while len(history) > 2:
+                stale = history.pop(0)
+                try:
+                    stale.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            self._io_icon_history = history
+            self._io_icon_dir = str(icon_dir)
+            self._io_icon_name = name
+            self._icon_path = str(path)
+
+        def _apply_indicator_icon(self) -> None:
+            if not getattr(self, "_io_icon_name", None) and self.icon:
+                _write_themed_icon(self)
+            tdir = getattr(self, "_io_icon_dir", None)
+            tname = getattr(self, "_io_icon_name", None)
+            if tdir and tname:
+                self._appindicator.set_icon_theme_path(tdir)
+                if hasattr(self._appindicator, "set_icon_full"):
+                    self._appindicator.set_icon_full(tname, self.title or APP_NAME)
+                else:
+                    self._appindicator.set_icon(tname)
+
+        @pgtk.mainloop
+        def _patched_show(self) -> None:
+            _apply_indicator_icon(self)
+            self._appindicator.set_menu(
+                self._menu_handle or self._create_default_menu()
+            )
+            self._appindicator.set_title(self.title)
+            self._appindicator.set_status(pai.AppIndicator.IndicatorStatus.ACTIVE)
+
+        @pgtk.mainloop
+        def _patched_update_icon(self) -> None:
+            _write_themed_icon(self)
+            _apply_indicator_icon(self)
+
+        def _patched_remove_fs_icon(self) -> None:
+            # Managed by _write_themed_icon rotation and _finalize
+            return
+
+        def _patched_finalize(self) -> None:
+            for p in getattr(self, "_io_icon_history", []):
+                try:
+                    p.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            self._io_icon_history = []
+            try:
+                orig_finalize(self)
+            except Exception:
+                pass
+
+        pai.Icon._update_fs_icon = _write_themed_icon
+        pai.Icon._remove_fs_icon = _patched_remove_fs_icon
+        pai.Icon._show = _patched_show
+        pai.Icon._update_icon = _patched_update_icon
+        pai.Icon._finalize = _patched_finalize
+        pai.Icon._io_patched = True
+    except Exception:
+        pass
+
+
 pystray = None
 _PYSTRAY_IMPORT_ERROR: Optional[str] = None
 if _has_gui_display():
@@ -112,6 +216,8 @@ if _has_gui_display():
         pystray = _pystray
         if getattr(pystray.Icon, "__module__", "") == "pystray._gtk":
             _patch_pystray_gtk()
+        elif getattr(pystray.Icon, "__module__", "") == "pystray._appindicator":
+            _patch_pystray_appindicator()
     except Exception as exc:
         _PYSTRAY_IMPORT_ERROR = f"{type(exc).__name__}: {exc}"
         pystray = None
@@ -132,6 +238,7 @@ class IOTrayRunner:
         )
         self._icon = None
         self._ui_proc: Optional[subprocess.Popen] = None
+        self._ui_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._pulse_flag = False
         self._ui_signal_file = get_data_dir() / "ui_show.signal"
@@ -139,41 +246,42 @@ class IOTrayRunner:
     def _spawn_ui_process(self, start_visible: bool = False, initial_tab: str = "devices") -> None:
         if self.headless or not self.agent.ipc_server:
             return
-        if self._ui_proc is not None and self._ui_proc.poll() is None:
+        with self._ui_lock:
+            if self._ui_proc is not None and self._ui_proc.poll() is None:
+                if start_visible:
+                    self._signal_ui_show(initial_tab)
+                return
+
+            # Launch io_agent.ui as a sibling process using the same Python interpreter
+            repo_root = str(Path(__file__).resolve().parent.parent)
+            cmd = [
+                sys.executable,
+                "-m",
+                "io_agent.ui",
+                "--ipc-port",
+                str(self.agent.ipc_server.port),
+                "--ipc-token",
+                self.agent.ipc_server.token,
+                "--tab",
+                initial_tab,
+            ]
             if start_visible:
-                self._signal_ui_show(initial_tab)
-            return
+                cmd.append("--show")
 
-        # Launch io_agent.ui as a sibling process using the same Python interpreter
-        repo_root = str(Path(__file__).resolve().parent.parent)
-        cmd = [
-            sys.executable,
-            "-m",
-            "io_agent.ui",
-            "--ipc-port",
-            str(self.agent.ipc_server.port),
-            "--ipc-token",
-            self.agent.ipc_server.token,
-            "--tab",
-            initial_tab,
-        ]
-        if start_visible:
-            cmd.append("--show")
+            env = os.environ.copy()
+            existing_py = env.get("PYTHONPATH", "")
+            env["PYTHONPATH"] = f"{repo_root}{os.pathsep}{existing_py}" if existing_py else repo_root
 
-        env = os.environ.copy()
-        existing_py = env.get("PYTHONPATH", "")
-        env["PYTHONPATH"] = f"{repo_root}{os.pathsep}{existing_py}" if existing_py else repo_root
-
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        try:
-            self._ui_proc = subprocess.Popen(
-                cmd,
-                env=env,
-                cwd=repo_root,
-                creationflags=creationflags,
-            )
-        except Exception as exc:
-            logger.warning("Could not start IO UI process: %s", exc)
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            try:
+                self._ui_proc = subprocess.Popen(
+                    cmd,
+                    env=env,
+                    cwd=repo_root,
+                    creationflags=creationflags,
+                )
+            except Exception as exc:
+                logger.warning("Could not start IO UI process: %s", exc)
 
     def _signal_ui_show(self, tab: str = "devices") -> None:
         """Ask the running UI helper process to raise the panel near the clock."""
