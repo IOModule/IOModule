@@ -41,19 +41,30 @@ def _log_crash(exc: BaseException) -> None:
         pass
 
 
-def _configure_device_name(name: str | None, interactive: bool) -> IOConfig:
+def _configure_device_name(
+    name: str | None,
+    interactive: bool,
+    ntfy_topic: str | None = None,
+) -> IOConfig:
     cfg = IOConfig.load()
+    changed = False
     if name:
         cfg.device_name = name.strip()
-        cfg.save()
-        return cfg
-    if interactive:
+        changed = True
+    elif interactive:
         default_name = cfg.device_name or socket.gethostname() or "IO-Device"
         try:
             entered = input(f"Enter Device Name for IO [{default_name}]: ").strip()
         except EOFError:
             entered = ""
         cfg.device_name = entered or default_name
+        changed = True
+    if ntfy_topic is not None:
+        cleaned_topic = ntfy_topic.strip()
+        cfg.ntfy_topic = cleaned_topic
+        cfg.ntfy_enabled = bool(cleaned_topic)
+        changed = True
+    if changed or interactive:
         cfg.save()
     return cfg
 
@@ -140,6 +151,12 @@ def main() -> None:
         help="Set the Device Name stored in ~/.io-agent/config.json",
     )
     parser.add_argument(
+        "--ntfy-topic",
+        type=str,
+        default=None,
+        help="Set the ntfy push notification topic (pass '' to disable)",
+    )
+    parser.add_argument(
         "--setup",
         action="store_true",
         help="Prompt interactively for Device Name and save config, then exit",
@@ -166,7 +183,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    cfg = _configure_device_name(args.name, interactive=args.setup)
+    cfg = _configure_device_name(args.name, interactive=args.setup, ntfy_topic=args.ntfy_topic)
     if args.setup:
         if platform.system() == "Linux":
             try:
@@ -175,7 +192,10 @@ def main() -> None:
                 ensure_linux_icon_theme()
             except Exception:
                 pass
-        print(f"IO configured for device: {cfg.device_name} (ID: {cfg.device_id})")
+        print(
+            f"IO configured for device: {cfg.device_name} "
+            f"(ID: {cfg.device_id}, ntfy: {cfg.ntfy_topic if cfg.ntfy_enabled else 'disabled'})"
+        )
         sys.exit(0)
 
     # Prevent duplicate tray icons if IO Agent is already running

@@ -10,7 +10,12 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from .version import DEFAULT_FILE_SHARE_PORT, DEFAULT_RETENTION_DAYS
+from .version import (
+    DEFAULT_FILE_SHARE_PORT,
+    DEFAULT_NTFY_SERVER,
+    DEFAULT_NTFY_TOPIC,
+    DEFAULT_RETENTION_DAYS,
+)
 
 
 def get_data_dir() -> Path:
@@ -45,6 +50,9 @@ class IOConfig:
     retention_days: int = DEFAULT_RETENTION_DAYS
     smb_share_name: str = ""
     github_repo: str = ""
+    ntfy_enabled: bool = True
+    ntfy_server: str = DEFAULT_NTFY_SERVER
+    ntfy_topic: str = DEFAULT_NTFY_TOPIC
 
     def save(self, path: Optional[Path] = None) -> Path:
         target = path or get_config_path()

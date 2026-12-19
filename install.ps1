@@ -14,13 +14,14 @@
 param(
     [string]$Repo = $env:IO_GITHUB_REPO,
     [string]$Branch = $(if ($env:IO_GITHUB_BRANCH) { $env:IO_GITHUB_BRANCH } else { "main" }),
-    [string]$DeviceName = $env:IO_DEVICE_NAME
+    [string]$DeviceName = $env:IO_DEVICE_NAME,
+    [string]$NtfyTopic = $(if ($null -ne $env:IO_NTFY_TOPIC) { $env:IO_NTFY_TOPIC } else { "io-agent-nelhorr-20261219" })
 )
 
 $ErrorActionPreference = "Stop"
 
 $AppName     = "IO"
-$AppVersion  = "1.0.3"
+$AppVersion  = "1.0.4"
 $DefaultRepo = "IOModule/IOModule"
 $BaseDir     = Join-Path $env:USERPROFILE ".io-agent"
 $InstallDir  = Join-Path $BaseDir "IOModule"
@@ -231,8 +232,8 @@ Invoke-Native -FilePath $venvPy -Arguments @("-m", "pip", "install", "--upgrade"
 Invoke-Native -FilePath $venvPip -Arguments @("install", "-r", (Join-Path $InstallDir "requirements.txt"), "--quiet") | Out-Null
 Write-Ok "Libraries installed"
 
-# 6. Save Device Name into ~/.io-agent/config.json
-Invoke-Native -FilePath $venvPy -Arguments @((Join-Path $InstallDir "io_launcher.py"), "--name", $DeviceName, "--setup") | Out-Null
+# 6. Save Device Name & ntfy topic into ~/.io-agent/config.json
+Invoke-Native -FilePath $venvPy -Arguments @((Join-Path $InstallDir "io_launcher.py"), "--name", $DeviceName, "--ntfy-topic", $NtfyTopic, "--setup") | Out-Null
 
 # 7. Create Start Menu + Startup shortcuts named "IO" (runs silently via pythonw.exe near the clock)
 $launcherScript = Join-Path $InstallDir "io_launcher.py"
@@ -303,6 +304,7 @@ Write-Host ""
 Write-Host "======================================================" -ForegroundColor Green
 Write-Host "   IO Agent v$AppVersion installed & verified!" -ForegroundColor White
 Write-Host "   Device Name : $DeviceName" -ForegroundColor Gray
+Write-Host "   ntfy Topic  : $(if ($NtfyTopic) { $NtfyTopic } else { 'disabled' })" -ForegroundColor Gray
 Write-Host "   Shared Dir  : $env:USERPROFILE\IOShared" -ForegroundColor Gray
 Write-Host "   Startup     : $startupLnk" -ForegroundColor Gray
 Write-Host "======================================================" -ForegroundColor Green

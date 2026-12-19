@@ -14,7 +14,7 @@ set -euo pipefail
 
 main() {
 APP_NAME="IO"
-APP_VERSION="1.0.3"
+APP_VERSION="1.0.4"
 INSTALL_DIR="${HOME}/.io-agent/IOModule"
 VENV_DIR="${HOME}/.io-agent/venv"
 BIN_DIR="${HOME}/.local/bin"
@@ -22,6 +22,7 @@ DEFAULT_GITHUB_REPO="IOModule/IOModule"
 GITHUB_REPO="${IO_GITHUB_REPO:-}"
 GITHUB_BRANCH="${IO_GITHUB_BRANCH:-main}"
 DEVICE_NAME="${IO_DEVICE_NAME:-}"
+NTFY_TOPIC="${IO_NTFY_TOPIC:-io-agent-nelhorr-20261219}"
 
 # Parse optional CLI flags
 while [[ $# -gt 0 ]]; do
@@ -36,6 +37,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --name)
       DEVICE_NAME="${2:-}"
+      shift 2
+      ;;
+    --ntfy-topic)
+      NTFY_TOPIC="${2:-}"
       shift 2
       ;;
     *)
@@ -259,8 +264,8 @@ else
 fi
 ok "Python runtime and libraries installed"
 
-# 5. Save Device Name into ~/.io-agent/config.json
-"${VENV_DIR}/bin/python" "${INSTALL_DIR}/io_launcher.py" --name "${DEVICE_NAME}" --setup </dev/null
+# 5. Save Device Name & ntfy topic into ~/.io-agent/config.json
+"${VENV_DIR}/bin/python" "${INSTALL_DIR}/io_launcher.py" --name "${DEVICE_NAME}" --ntfy-topic "${NTFY_TOPIC}" --setup </dev/null
 
 # 6. Create 'IO' CLI launcher & OS-native autostart near the clock
 mkdir -p "${BIN_DIR}"
@@ -544,6 +549,7 @@ echo ""
 echo "======================================================"
 echo "   IO Agent v${APP_VERSION} installed & verified!"
 echo "   Device Name : ${DEVICE_NAME}"
+echo "   ntfy Topic  : ${NTFY_TOPIC:-disabled}"
 echo "   Shared Dir  : ${HOME}/IOShared"
 echo "   Launcher    : ${BIN_DIR}/IO"
 echo "   Autostart   : ${AUTOSTART_PATH}"

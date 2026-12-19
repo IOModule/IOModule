@@ -37,6 +37,9 @@
 - **Clock-Side Notification Popups + Sound + Quick Reply**:
   - Plays a crisp chime sound whenever a message arrives
   - Pops up right near the clock with an **inline Quick Reply box** allowing you to reply to the **individual sender** or **ALL devices** right from the notification!
+- **Free Phone Push Alerts via `ntfy` (`ntfy.sh`)**:
+  - Publishes online and offline alerts directly to your `ntfy` topic (`io-agent-nelhorr-20261219` by default) using zero-dependency Python stdlib — stays 100% on Firebase Spark Free Tier ($0).
+  - Detects both graceful shutdowns and sudden battery/power loss (`>150s` missed heartbeat) via automatic single-leader deduplication whenever at least one IO Agent device is online.
 
 ---
 
@@ -111,12 +114,16 @@ Local settings are stored in `~/.io-agent/config.json` (Windows: `%USERPROFILE%\
   "file_share_dir": "/Users/you/IOShared",
   "sound_enabled": true,
   "retention_days": 30,
-  "smb_share_name": ""
+  "smb_share_name": "",
+  "ntfy_enabled": true,
+  "ntfy_server": "https://ntfy.sh",
+  "ntfy_topic": "io-agent-nelhorr-20261219"
 }
 ```
 
 CLI flags (`IO` or `python io_launcher.py`):
 - `--name "My-Pi5"` — Rename device and start
+- `--ntfy-topic "my-topic"` — Set ntfy push notification topic (pass `""` to disable)
 - `--setup` — Interactively set Device Name and save config
 - `--show` — Open the IO panel near the clock immediately on startup
 - `--headless` — Run without GUI tray (auto-detected on headless Raspberry Pi Zero W)
@@ -133,5 +140,5 @@ CLI flags (`IO` or `python io_launcher.py`):
 ## About
 
 **IO Multi-Platform Agent** — Created by **nelhorr**  
-Version: **v1.0.3** • Release Date: **2026-12-19**  
+Version: **v1.0.4** • Release Date: **2026-12-19**  
 Repository: **`https://github.com/IOModule/IOModule`**

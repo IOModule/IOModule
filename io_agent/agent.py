@@ -25,6 +25,7 @@ from .firebase_config import (
 )
 from .ipc import IPCServer
 from .metrics import collect_system_resources, detect_platform_label, get_local_ip
+from .ntfy import publish_ntfy
 from .sound import play_notification_sound
 from .version import (
     APP_AUTHOR,
@@ -60,12 +61,14 @@ class IOAgent:
         on_state_change: Optional[Callable[[], None]] = None,
         on_show_ui: Optional[Callable[[str], None]] = None,
         on_quit_requested: Optional[Callable[[], None]] = None,
+        ntfy_publisher: Optional[Callable[..., bool]] = None,
     ) -> None:
         self.config = config or IOConfig.load()
         self.firestore = firestore or FirestoreClient()
         self.on_state_change = on_state_change
         self.on_show_ui = on_show_ui
         self.on_quit_requested = on_quit_requested
+        self.ntfy_publisher = ntfy_publisher or publish_ntfy
 
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
@@ -93,6 +96,8 @@ class IOAgent:
         self._last_devices_fetch_ts: float = 0.0
         self._ui_active_until: float = 0.0
         self._last_cleanup_ts: float = 0.0
+        self._self_online_notified: bool = False
+        self._self_offline_notified: bool = False
 
         # Sub-services
         self.file_share: Optional[FileShareServer] = None
@@ -168,10 +173,42 @@ class IOAgent:
             except Exception:
                 pass
 
+    def _ntfy_active(self) -> bool:
+        return bool(
+            getattr(self.config, "ntfy_enabled", False)
+            and (getattr(self.config, "ntfy_topic", "") or "").strip()
+        )
+
+    def _send_ntfy(
+        self,
+        title: str,
+        message: str,
+        tags: str = "computer",
+        priority: str = "default",
+        timeout: float = 6.0,
+    ) -> bool:
+        if not self._ntfy_active():
+            return False
+        try:
+            return bool(
+                self.ntfy_publisher(
+                    topic=str(self.config.ntfy_topic).strip(),
+                    message=message,
+                    title=title,
+                    tags=tags,
+                    priority=priority,
+                    server=str(getattr(self.config, "ntfy_server", "https://ntfy.sh") or "https://ntfy.sh"),
+                    timeout=timeout,
+                )
+            )
+        except Exception as exc:
+            logger.warning("ntfy publish error: %s", exc)
+            return False
+
     def _build_self_payload(self, online: bool = True) -> Dict[str, Any]:
         now = int(time.time())
         resources = collect_system_resources()
-        return {
+        payload: Dict[str, Any] = {
             "device_id": self.config.device_id,
             "device_name": self.config.device_name,
             "hostname": self.hostname,
@@ -189,11 +226,27 @@ class IOAgent:
             "online_since_str": self.started_str,
             "last_seen_ts": now,
             "last_seen_str": _fmt_time(now),
+            "ntfy_watcher": self._ntfy_active(),
             "resources": resources,
         }
+        if online and self._self_online_notified:
+            payload["ntfy_notified_state"] = "online"
+            payload["ntfy_notified_since"] = self.started_ts
+        return payload
 
     def publish_heartbeat(self) -> bool:
         """Push current device online status, online date/time, and resources to Firestore."""
+        if not self._self_online_notified and self._ntfy_active():
+            local_ip = get_local_ip()
+            sent = self._send_ntfy(
+                title=f"{self.config.device_name} is Online",
+                message=f"{self.platform_info['os_name']} ({local_ip}) • {self.started_str}",
+                tags="green_circle,computer",
+                priority="default",
+                timeout=5.0,
+            )
+            if sent:
+                self._self_online_notified = True
         payload = self._build_self_payload(online=True)
         try:
             self.firestore.set_document(COLLECTION_DEVICES, self.config.device_id, payload)
@@ -212,14 +265,28 @@ class IOAgent:
 
     def _mark_offline(self) -> None:
         now = int(time.time())
+        if not self._self_offline_notified and self._ntfy_active():
+            sent = self._send_ntfy(
+                title=f"{self.config.device_name} went Offline",
+                message=f"Graceful shutdown at {_fmt_time(now)} (online since {self.started_str})",
+                tags="red_circle,computer",
+                priority="default",
+                timeout=4.0,
+            )
+            if sent:
+                self._self_offline_notified = True
+        offline_payload: Dict[str, Any] = {
+            "online": False,
+            "last_seen_ts": now,
+            "last_seen_str": _fmt_time(now),
+        }
+        if self._self_offline_notified:
+            offline_payload["ntfy_notified_state"] = "offline"
+            offline_payload["ntfy_notified_last_seen"] = now
         self.firestore.set_document(
             COLLECTION_DEVICES,
             self.config.device_id,
-            {
-                "online": False,
-                "last_seen_ts": now,
-                "last_seen_str": _fmt_time(now),
-            },
+            offline_payload,
             merge=True,
         )
         self._log_event("device_offline", f"{self.config.device_name} went offline")
@@ -374,14 +441,29 @@ class IOAgent:
                 if not dev_id:
                     continue
                 last_seen = int(doc.get("last_seen_ts") or 0)
-                online_since = int(doc.get("online_since_ts") or 0)
                 is_online = bool(doc.get("online", False)) and (now - last_seen <= ONLINE_TIMEOUT_SEC)
                 doc["device_id"] = dev_id
                 doc["is_online"] = is_online
                 doc["is_self"] = dev_id == self.config.device_id
                 processed_devices.append(doc)
 
-                # Detect presence transitions (including fast reboots with a newer online_since_ts)
+            # Deterministic leader election among online ntfy-capable agents prevents duplicate alerts
+            online_watchers = sorted(
+                str(d["device_id"])
+                for d in processed_devices
+                if d.get("is_online") and d.get("ntfy_watcher")
+            )
+            is_ntfy_leader = self._ntfy_active() and (
+                (not online_watchers) or (online_watchers[0] == self.config.device_id)
+            )
+
+            for doc in processed_devices:
+                dev_id = str(doc["device_id"])
+                last_seen = int(doc.get("last_seen_ts") or 0)
+                online_since = int(doc.get("online_since_ts") or 0)
+                is_online = bool(doc["is_online"])
+
+                # Detect presence transitions (including fast reboots and sudden power/battery loss)
                 if self._initial_sync_done and dev_id != self.config.device_id:
                     prev = self._known_online_ids.get(dev_id)
                     prev_since = self._known_online_since.get(dev_id, 0)
@@ -389,6 +471,9 @@ class IOAgent:
                     restarted_session = (
                         prev is True and is_online and online_since > 0 and online_since > prev_since
                     )
+                    came_online = (prev is False and is_online) or restarted_session or (prev is None and is_online)
+                    went_offline = prev is True and not is_online
+
                     if (prev is False and is_online) or restarted_session:
                         new_toasts.append(
                             {
@@ -419,6 +504,87 @@ class IOAgent:
                             }
                         )
                         sound_needed = True
+
+                    if came_online and is_ntfy_leader:
+                        already_notified_online = (
+                            doc.get("ntfy_notified_state") == "online"
+                            and int(doc.get("ntfy_notified_since") or 0) == online_since
+                        )
+                        if not already_notified_online:
+                            os_name = str(doc.get("os_name") or "Device")
+                            local_ip = str(doc.get("local_ip") or "")
+                            since_str = str(doc.get("online_since_str") or _fmt_time(now))
+                            ip_part = f" ({local_ip})" if local_ip else ""
+                            sent = self._send_ntfy(
+                                title=f"{dev_name} is Online",
+                                message=f"{os_name}{ip_part} • {since_str}",
+                                tags="green_circle,computer",
+                                priority="default",
+                                timeout=5.0,
+                            )
+                            if sent:
+                                try:
+                                    self.firestore.set_document(
+                                        COLLECTION_DEVICES,
+                                        dev_id,
+                                        {
+                                            "ntfy_notified_state": "online",
+                                            "ntfy_notified_since": online_since,
+                                        },
+                                        merge=True,
+                                    )
+                                except FirestoreError:
+                                    pass
+
+                    elif went_offline and is_ntfy_leader:
+                        already_notified_offline = (
+                            doc.get("ntfy_notified_state") == "offline"
+                            and int(doc.get("ntfy_notified_last_seen") or 0) == last_seen
+                        )
+                        if not already_notified_offline:
+                            was_unclean = bool(doc.get("online", False))
+                            resources = doc.get("resources") if isinstance(doc.get("resources"), dict) else {}
+                            uptime_str = str(resources.get("uptime_str") or "")
+                            last_seen_str = str(doc.get("last_seen_str") or _fmt_time(last_seen or now))
+                            reason = "no heartbeat (power/network lost)" if was_unclean else "disconnected"
+                            uptime_part = f" • Uptime: {uptime_str}" if uptime_str else ""
+                            sent = self._send_ntfy(
+                                title=f"{dev_name} went Offline",
+                                message=f"Last seen: {last_seen_str}{uptime_part} • {reason}",
+                                tags="red_circle,warning" if was_unclean else "red_circle,computer",
+                                priority="high" if was_unclean else "default",
+                                timeout=5.0,
+                            )
+                            if sent:
+                                try:
+                                    self.firestore.set_document(
+                                        COLLECTION_DEVICES,
+                                        dev_id,
+                                        {
+                                            "online": False,
+                                            "ntfy_notified_state": "offline",
+                                            "ntfy_notified_last_seen": last_seen,
+                                        },
+                                        merge=True,
+                                    )
+                                except FirestoreError:
+                                    pass
+                                if was_unclean:
+                                    try:
+                                        self.firestore.add_document(
+                                            COLLECTION_EVENTS,
+                                            {
+                                                "device_id": dev_id,
+                                                "device_name": dev_name,
+                                                "event_type": "device_offline",
+                                                "detail": f"{dev_name} went offline (last seen {last_seen_str})",
+                                                "timestamp": now,
+                                                "time_str": _fmt_time(now),
+                                            },
+                                        )
+                                    except FirestoreError:
+                                        pass
+
                 self._known_online_ids[dev_id] = is_online
                 if online_since > 0:
                     self._known_online_since[dev_id] = online_since
@@ -560,6 +726,9 @@ class IOAgent:
                 "file_share_dir": self.config.file_share_dir,
                 "sound_enabled": self.config.sound_enabled,
                 "retention_days": int(getattr(self.config, "retention_days", 30) or 0),
+                "ntfy_enabled": bool(getattr(self.config, "ntfy_enabled", False)),
+                "ntfy_topic": str(getattr(self.config, "ntfy_topic", "") or ""),
+                "ntfy_server": str(getattr(self.config, "ntfy_server", "https://ntfy.sh") or "https://ntfy.sh"),
                 "firebase_connected": self.firebase_connected,
                 "last_error": self.last_error,
                 "unread_count": self.unread_count,
@@ -612,6 +781,26 @@ class IOAgent:
             self.config.sound_enabled = not self.config.sound_enabled
             self.config.save()
             return {"ok": True, "sound_enabled": self.config.sound_enabled}
+        if path == "/toggle_ntfy":
+            self.config.ntfy_enabled = not bool(getattr(self.config, "ntfy_enabled", True))
+            self.config.save()
+            threading.Thread(target=self.publish_heartbeat, daemon=True).start()
+            return {"ok": True, "ntfy_enabled": self.config.ntfy_enabled}
+        if path == "/set_ntfy":
+            topic = str(body.get("ntfy_topic") or "").strip()
+            server = str(body.get("ntfy_server") or self.config.ntfy_server or "https://ntfy.sh").strip()
+            enabled = bool(body.get("ntfy_enabled", bool(topic)))
+            self.config.ntfy_topic = topic
+            self.config.ntfy_server = server
+            self.config.ntfy_enabled = enabled
+            self.config.save()
+            threading.Thread(target=self.publish_heartbeat, daemon=True).start()
+            return {
+                "ok": True,
+                "ntfy_enabled": self.config.ntfy_enabled,
+                "ntfy_topic": self.config.ntfy_topic,
+                "ntfy_server": self.config.ntfy_server,
+            }
         if path == "/rename_device":
             new_name = str(body.get("device_name") or "").strip()
             if not new_name:

@@ -3,7 +3,7 @@
 APP_NAME = "IO"
 APP_TITLE = "IO Multi-Platform Agent"
 APP_AUTHOR = "nelhorr"
-__version__ = "1.0.3"
+__version__ = "1.0.4"
 RELEASE_DATE = "2026-12-19"
 
 GITHUB_OWNER = "IOModule"
@@ -11,6 +11,8 @@ GITHUB_REPO_NAME = "IOModule"
 GITHUB_REPO = f"{GITHUB_OWNER}/{GITHUB_REPO_NAME}"
 GITHUB_URL = f"https://github.com/{GITHUB_REPO}"
 DEFAULT_FILE_SHARE_PORT = 8787
+DEFAULT_NTFY_SERVER = "https://ntfy.sh"
+DEFAULT_NTFY_TOPIC = "io-agent-nelhorr-20261219"
 
 # Firebase Spark (Free Tier) optimized intervals:
 # - Heartbeat every 60s = ~1,440 writes/day per device (10+ devices fit in 20k/day)

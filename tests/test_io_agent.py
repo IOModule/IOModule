@@ -19,6 +19,7 @@ from io_agent.firebase_client import decode_document, encode_document
 from io_agent.icons import create_io_icon
 from io_agent.ipc import IPCClient, IPCServer
 from io_agent.metrics import collect_system_resources, detect_platform_label, format_duration
+from io_agent.ntfy import _ascii_header, format_ntfy_url
 from io_agent.sound import ensure_chime_wav
 
 
@@ -141,6 +142,9 @@ class TestIOModule(unittest.TestCase):
             self.assertEqual(loaded.device_id, "dev123")
             self.assertEqual(loaded.device_name, "Office-MacARM")
             self.assertFalse(loaded.sound_enabled)
+            self.assertTrue(loaded.ntfy_enabled)
+            self.assertEqual(loaded.ntfy_server, "https://ntfy.sh")
+            self.assertEqual(loaded.ntfy_topic, "io-agent-nelhorr-20261219")
             self.assertTrue(share_dir.exists())
 
     def test_metrics_and_platform(self) -> None:
@@ -207,6 +211,7 @@ class TestIOModule(unittest.TestCase):
                 device_name="Workstation-Win11",
                 file_share_enabled=False,
                 sound_enabled=False,
+                ntfy_enabled=False,
             )
             agent = IOAgent(config=cfg, firestore=fake_db)
             self.assertTrue(agent.publish_heartbeat())
@@ -216,7 +221,7 @@ class TestIOModule(unittest.TestCase):
             self.assertTrue(snap["firebase_connected"])
             self.assertEqual(snap["online_count"], 1)
             self.assertEqual(snap["author"], "nelhorr")
-            self.assertEqual(snap["version"], "1.0.3")
+            self.assertEqual(snap["version"], "1.0.4")
             self.assertEqual(snap["release_date"], "2026-12-19")
             self.assertEqual(snap["retention_days"], 30)
             self.assertEqual(agent.get_tray_state(), "online")
@@ -317,6 +322,7 @@ class TestIOModule(unittest.TestCase):
                 file_share_enabled=False,
                 sound_enabled=False,
                 retention_days=30,
+                ntfy_enabled=False,
             )
             agent = IOAgent(config=cfg, firestore=fake_db)
             stats = agent.cleanup_expired_data()
@@ -388,6 +394,146 @@ class TestIOModule(unittest.TestCase):
                     self.assertTrue(sig.read_text(encoding="utf-8").startswith("devices:"))
                 finally:
                     srv.stop()
+            finally:
+                if old_home is None:
+                    os.environ.pop("IO_AGENT_HOME", None)
+                else:
+                    os.environ["IO_AGENT_HOME"] = old_home
+
+
+    def test_ntfy_online_offline_and_dedup(self) -> None:
+        self.assertEqual(
+            format_ntfy_url("io-agent-nelhorr-20261219", "https://ntfy.sh/"),
+            "https://ntfy.sh/io-agent-nelhorr-20261219",
+        )
+        self.assertEqual(format_ntfy_url(""), "")
+        self.assertEqual(_ascii_header("pt35 • Online\n"), "pt35  Online")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_home = os.environ.get("IO_AGENT_HOME")
+            os.environ["IO_AGENT_HOME"] = tmp
+            try:
+                fake_db = FakeFirestore()
+                sent_a: List[Dict[str, Any]] = []
+                sent_b: List[Dict[str, Any]] = []
+
+                def pub_a(**kwargs: Any) -> bool:
+                    sent_a.append(kwargs)
+                    return True
+
+                def pub_b(**kwargs: Any) -> bool:
+                    sent_b.append(kwargs)
+                    return True
+
+                # Agent A has lower device_id -> deterministic leader
+                agent_a = IOAgent(
+                    config=IOConfig(
+                        device_id="aaa_leader",
+                        device_name="MBP",
+                        file_share_enabled=False,
+                        sound_enabled=False,
+                        ntfy_enabled=True,
+                        ntfy_topic="io-agent-nelhorr-20261219",
+                    ),
+                    firestore=fake_db,
+                    ntfy_publisher=pub_a,
+                )
+                agent_b = IOAgent(
+                    config=IOConfig(
+                        device_id="zzz_follower",
+                        device_name="black",
+                        file_share_enabled=False,
+                        sound_enabled=False,
+                        ntfy_enabled=True,
+                        ntfy_topic="io-agent-nelhorr-20261219",
+                    ),
+                    firestore=fake_db,
+                    ntfy_publisher=pub_b,
+                )
+
+                # Initial heartbeats -> each publishes its own online alert exactly once
+                self.assertTrue(agent_a.publish_heartbeat())
+                self.assertTrue(agent_b.publish_heartbeat())
+                self.assertEqual(len(sent_a), 1)
+                self.assertIn("MBP is Online", sent_a[0]["title"])
+                self.assertEqual(len(sent_b), 1)
+                self.assertIn("black is Online", sent_b[0]["title"])
+
+                # Second heartbeat must NOT resend self online
+                self.assertTrue(agent_a.publish_heartbeat())
+                self.assertEqual(len(sent_a), 1)
+
+                # Initial sync populates known devices without spamming
+                agent_a.sync_once(force_devices=True)
+                agent_b.sync_once(force_devices=True)
+                self.assertEqual(len(sent_a), 1)
+                self.assertEqual(len(sent_b), 1)
+
+                # Simulate an older v1.0.3 peer (pt35) coming online (no self ntfy fields)
+                now = int(time.time())
+                fake_db.set_document(
+                    "io_devices",
+                    "pt35_id",
+                    {
+                        "device_id": "pt35_id",
+                        "device_name": "pt35",
+                        "os_name": "RPi 5 Model B 1.0",
+                        "local_ip": "192.168.1.167",
+                        "online": True,
+                        "online_since_ts": now,
+                        "online_since_str": "2026-12-19 23:15:00",
+                        "last_seen_ts": now,
+                        "last_seen_str": "2026-12-19 23:15:00",
+                        "resources": {"uptime_str": "2h 23m"},
+                    },
+                )
+                # Both A and B sync -> ONLY leader A should publish pt35 online
+                agent_a.sync_once(force_devices=True)
+                agent_b.sync_once(force_devices=True)
+                self.assertEqual(len(sent_a), 2)
+                self.assertIn("pt35 is Online", sent_a[1]["title"])
+                self.assertEqual(len(sent_b), 1)
+
+                # Simulate pt35 battery death (online still True in Firestore, last_seen > 150s ago)
+                stale_ts = now - 200
+                fake_db.set_document(
+                    "io_devices",
+                    "pt35_id",
+                    {
+                        "device_id": "pt35_id",
+                        "device_name": "pt35",
+                        "os_name": "RPi 5 Model B 1.0",
+                        "local_ip": "192.168.1.167",
+                        "online": True,
+                        "online_since_ts": now - 8600,
+                        "last_seen_ts": stale_ts,
+                        "last_seen_str": "2026-12-19 22:29:49",
+                        "resources": {"uptime_str": "2h 23m"},
+                    },
+                )
+                agent_a.sync_once(force_devices=True)
+                agent_b.sync_once(force_devices=True)
+                self.assertEqual(len(sent_a), 3)
+                self.assertIn("pt35 went Offline", sent_a[2]["title"])
+                self.assertEqual(sent_a[2]["priority"], "high")
+                self.assertIn("2h 23m", sent_a[2]["message"])
+                self.assertEqual(len(sent_b), 1)
+                # Verify Firestore was cleaned up to online=False and event recorded
+                pt35_doc = fake_db.get_document("io_devices", "pt35_id")
+                self.assertIsNotNone(pt35_doc)
+                self.assertFalse(pt35_doc["online"])
+                self.assertEqual(pt35_doc["ntfy_notified_state"], "offline")
+                self.assertTrue(
+                    any(e.get("event_type") == "device_offline" and e.get("device_id") == "pt35_id"
+                        for e in fake_db.list_documents("io_events"))
+                )
+
+                # Graceful shutdown of B -> B sends its own offline alert, A does NOT duplicate
+                agent_b._mark_offline()
+                self.assertEqual(len(sent_b), 2)
+                self.assertIn("black went Offline", sent_b[1]["title"])
+                agent_a.sync_once(force_devices=True)
+                self.assertEqual(len(sent_a), 3)
             finally:
                 if old_home is None:
                     os.environ.pop("IO_AGENT_HOME", None)

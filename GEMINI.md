@@ -8,7 +8,7 @@ description: Project memory and architecture reference for the IO Multi-Platform
 - **Author**: `nelhorr`
 - **Local Repo Path**: `/Users/nelhorr/IOModule`
 - **GitHub Repository**: `https://github.com/IOModule/IOModule` (`origin` -> `main`)
-- **Current Version**: `v1.0.3` (released `2026-12-19`, tracked in `io_agent/version.py`)
+- **Current Version**: `v1.0.4` (released `2026-12-19`, tracked in `io_agent/version.py`)
 - **Firebase Project**: `io-agent-8ecf5` (Cloud Firestore REST API with incremental `runQuery` + 30-day auto-cleanup, configured in `io_agent/firebase_config.py`)
   - Collections: `io_devices`, `io_messages`, `io_events`
 
@@ -39,6 +39,7 @@ description: Project memory and architecture reference for the IO Multi-Platform
    - Right-click device -> Quick actions (System Resources, Web & SMB File Share, Direct Message, Broadcast to ALL)
    - Clock-side notification popups with chime sound (`io_agent/sound.py`) and inline Quick Reply box (individual or ALL)
    - Built-in LAN Web File Share (`io_agent/fileshare.py`, default port `8787`, `~/IOShared`) + SMB shortcut (`io_agent/commands.py`)
+   - Free zero-dependency `ntfy` push notifications (`io_agent/ntfy.py`, default topic `io-agent-nelhorr-20261219`) with self online/offline alerts + deduplicated peer watcher for sudden battery/power loss
    - `About IO` menu item & `AboutDialog` crediting `nelhorr` with version & release date
 
 ## Verification & Release Workflow
