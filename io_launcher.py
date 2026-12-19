@@ -8,7 +8,6 @@ import socket
 import sys
 
 from io_agent.config import IOConfig
-from io_agent.tray import IOTrayRunner
 from io_agent.version import APP_AUTHOR, APP_NAME, RELEASE_DATE, __version__
 
 
@@ -66,6 +65,9 @@ def main() -> None:
     if args.setup:
         print(f"IO configured for device: {cfg.device_name} (ID: {cfg.device_id})")
         sys.exit(0)
+
+    # Import tray/pystray only AFTER argparse so GTK/X11 cannot strip flags like --name from sys.argv
+    from io_agent.tray import IOTrayRunner
 
     runner = IOTrayRunner(config=cfg, headless=args.headless)
     runner.run(open_panel_on_start=args.show)

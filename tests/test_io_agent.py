@@ -330,6 +330,38 @@ class TestIOModule(unittest.TestCase):
             self.assertEqual(res["deleted"], 1)
             self.assertEqual(len(fake_db.list_documents("io_messages")), 0)
 
+    def test_launcher_setup_does_not_import_tray(self) -> None:
+        """Regression test: GTK/pystray must not be imported before --name is parsed."""
+        import subprocess
+        import sys
+
+        repo_root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as tmp:
+            env = os.environ.copy()
+            env["IO_AGENT_HOME"] = tmp
+            # Ensure io_launcher --name <X> --setup saves the exact name and never imports io_agent.tray
+            code = (
+                "import sys, runpy\n"
+                "sys.argv = ['io_launcher.py', '--name', 'TestRPi4', '--setup']\n"
+                "try:\n"
+                "    runpy.run_path(sys.argv[0], run_name='__main__')\n"
+                "except SystemExit as e:\n"
+                "    assert e.code == 0, e.code\n"
+                "assert 'io_agent.tray' not in sys.modules, 'io_agent.tray imported before --setup exit'\n"
+            )
+            proc = subprocess.run(
+                [sys.executable, "-c", code],
+                cwd=str(repo_root),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            cfg = IOConfig.load(Path(tmp) / "config.json")
+            self.assertEqual(cfg.device_name, "TestRPi4")
+
 
 if __name__ == "__main__":
     unittest.main()

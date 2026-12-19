@@ -12,6 +12,7 @@
 
 set -euo pipefail
 
+main() {
 APP_NAME="IO"
 INSTALL_DIR="${HOME}/.io-agent/IOModule"
 VENV_DIR="${HOME}/.io-agent/venv"
@@ -221,7 +222,7 @@ fi
 ok "Python runtime and libraries installed"
 
 # 5. Save Device Name into ~/.io-agent/config.json
-"${VENV_DIR}/bin/python" "${INSTALL_DIR}/io_launcher.py" --name "${DEVICE_NAME}" --setup
+"${VENV_DIR}/bin/python" "${INSTALL_DIR}/io_launcher.py" --name "${DEVICE_NAME}" --setup </dev/null
 
 # 6. Create 'IO' CLI launcher & OS-native autostart near the clock
 mkdir -p "${BIN_DIR}"
@@ -320,10 +321,46 @@ X-GNOME-Autostart-enabled=true
     fi
   fi
 
-  if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
+  # Detect active graphical desktop session even when installer is run over SSH
+  GUI_DISPLAY="${DISPLAY:-}"
+  GUI_WAYLAND="${WAYLAND_DISPLAY:-}"
+  GUI_DBUS="${DBUS_SESSION_BUS_ADDRESS:-}"
+  HAS_DESKTOP_TARGET=0
+
+  if [[ -z "${GUI_DISPLAY}" && -z "${GUI_WAYLAND}" ]]; then
+    SESSION_PID="$(pgrep -u "$(id -u)" -f 'xfce4-session|lxsession|gnome-session|cinnamon-session|mate-session|plasmashell|labwc|wayfire|icewm-session|icewm|openbox' 2>/dev/null | head -n 1 || true)"
+    if [[ -n "${SESSION_PID}" && -r "/proc/${SESSION_PID}/environ" ]]; then
+      while IFS= read -r -d '' kv; do
+        case "${kv}" in
+          DISPLAY=*) GUI_DISPLAY="${kv#DISPLAY=}" ;;
+          WAYLAND_DISPLAY=*) GUI_WAYLAND="${kv#WAYLAND_DISPLAY=}" ;;
+          DBUS_SESSION_BUS_ADDRESS=*) GUI_DBUS="${kv#DBUS_SESSION_BUS_ADDRESS=}" ;;
+        esac
+      done < "/proc/${SESSION_PID}/environ"
+    fi
+  fi
+
+  if command -v systemctl >/dev/null 2>&1 && [[ "$(systemctl get-default 2>/dev/null || true)" == "graphical.target" ]]; then
+    HAS_DESKTOP_TARGET=1
+  fi
+
+  if [[ -n "${GUI_DISPLAY}" || -n "${GUI_WAYLAND}" ]]; then
+    # Disable any stale headless systemd unit so it does not conflict with desktop tray
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl --user disable --now io-agent.service >/dev/null 2>&1 || true
+    fi
+    pkill -u "$(id -u)" -f "${INSTALL_DIR}/io_launcher.py" >/dev/null 2>&1 || true
+    sleep 0.5
     info "Starting IO Agent near the clock..."
-    nohup "${VENV_DIR}/bin/python" "${INSTALL_DIR}/io_launcher.py" >/dev/null 2>&1 &
+    GUI_ENV=()
+    [[ -n "${GUI_DISPLAY}" ]] && GUI_ENV+=("DISPLAY=${GUI_DISPLAY}")
+    [[ -n "${GUI_WAYLAND}" ]] && GUI_ENV+=("WAYLAND_DISPLAY=${GUI_WAYLAND}")
+    [[ -n "${GUI_DBUS}" ]] && GUI_ENV+=("DBUS_SESSION_BUS_ADDRESS=${GUI_DBUS}")
+    env "${GUI_ENV[@]}" \
+      nohup "${VENV_DIR}/bin/python" "${INSTALL_DIR}/io_launcher.py" >"${HOME}/.io-agent/tray.log" 2>&1 </dev/null &
     ok "IO Agent started in system tray near the clock!"
+  elif [[ "${HAS_DESKTOP_TARGET}" -eq 1 ]]; then
+    ok "Desktop autostart configured (${AUTOSTART_DIR}/io-agent.desktop) — IO Agent will start on desktop login."
   else
     # Headless Raspberry Pi / Linux: set up systemd user service
     UNIT_DIR="${HOME}/.config/systemd/user"
@@ -343,11 +380,12 @@ RestartSec=5
 WantedBy=default.target
 EOF
     if command -v systemctl >/dev/null 2>&1; then
+      loginctl enable-linger "${USER:-$(id -un)}" >/dev/null 2>&1 || true
       systemctl --user daemon-reload >/dev/null 2>&1 || true
       systemctl --user enable --now io-agent.service >/dev/null 2>&1 || \
-        nohup "${VENV_DIR}/bin/python" "${INSTALL_DIR}/io_launcher.py" --headless >/dev/null 2>&1 &
+        nohup "${VENV_DIR}/bin/python" "${INSTALL_DIR}/io_launcher.py" --headless >"${HOME}/.io-agent/tray.log" 2>&1 </dev/null &
     else
-      nohup "${VENV_DIR}/bin/python" "${INSTALL_DIR}/io_launcher.py" --headless >/dev/null 2>&1 &
+      nohup "${VENV_DIR}/bin/python" "${INSTALL_DIR}/io_launcher.py" --headless >"${HOME}/.io-agent/tray.log" 2>&1 </dev/null &
     fi
     ok "Headless mode detected — IO Agent started in background & enabled on boot!"
   fi
@@ -361,3 +399,6 @@ echo "   Shared Dir  : ${HOME}/IOShared"
 echo "   Launcher    : ${BIN_DIR}/IO"
 echo "======================================================"
 echo ""
+}
+
+main "$@"
