@@ -518,11 +518,14 @@ class TestIOModule(unittest.TestCase):
                 self.assertEqual(sent_a[2]["priority"], "high")
                 self.assertIn("2h 23m", sent_a[2]["message"])
                 self.assertEqual(len(sent_b), 1)
-                # Verify Firestore was cleaned up to online=False and event recorded
+                # Verify Firestore was cleaned up to online=False (only standard fields) and event recorded
                 pt35_doc = fake_db.get_document("io_devices", "pt35_id")
                 self.assertIsNotNone(pt35_doc)
                 self.assertFalse(pt35_doc["online"])
-                self.assertEqual(pt35_doc["ntfy_notified_state"], "offline")
+                self.assertNotIn("ntfy_notified_state", pt35_doc)
+                mbp_doc = fake_db.get_document("io_devices", "aaa_leader")
+                self.assertIsNotNone(mbp_doc)
+                self.assertNotIn("ntfy_watcher", mbp_doc)
                 self.assertTrue(
                     any(e.get("event_type") == "device_offline" and e.get("device_id") == "pt35_id"
                         for e in fake_db.list_documents("io_events"))
