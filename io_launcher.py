@@ -4,11 +4,41 @@
 from __future__ import annotations
 
 import argparse
+import datetime
+import os
+import platform
+import shutil
 import socket
+import subprocess
 import sys
+import time
+import traceback
 
-from io_agent.config import IOConfig
+from io_agent.config import IOConfig, get_data_dir
+from io_agent.ipc import IPCClient
 from io_agent.version import APP_AUTHOR, APP_NAME, RELEASE_DATE, __version__
+
+
+def _log_crash(exc: BaseException) -> None:
+    """Persist fatal startup/runtime tracebacks to ~/.io-agent/crash.log."""
+    try:
+        crash_path = get_data_dir() / "crash.log"
+        ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with crash_path.open("a", encoding="utf-8") as fh:
+            fh.write(
+                f"\n=== IO Agent Crash [{ts}] "
+                f"v{__version__} Python {platform.python_version()} "
+                f"({platform.system()} {platform.machine()}) ===\n"
+            )
+            fh.write(f"argv={sys.argv!r}\n")
+            fh.write(
+                f"DISPLAY={os.environ.get('DISPLAY', '')!r} "
+                f"WAYLAND_DISPLAY={os.environ.get('WAYLAND_DISPLAY', '')!r} "
+                f"XDG_CURRENT_DESKTOP={os.environ.get('XDG_CURRENT_DESKTOP', '')!r}\n"
+            )
+            traceback.print_exception(type(exc), exc, exc.__traceback__, file=fh)
+    except Exception:
+        pass
 
 
 def _configure_device_name(name: str | None, interactive: bool) -> IOConfig:
@@ -26,6 +56,76 @@ def _configure_device_name(name: str | None, interactive: bool) -> IOConfig:
         cfg.device_name = entered or default_name
         cfg.save()
     return cfg
+
+
+def _is_already_running(show_panel: bool = False) -> bool:
+    """Return True if another IO Agent instance is already alive on this machine."""
+    client = IPCClient.from_disk()
+    if client is None:
+        return False
+    client.timeout = 1.5
+    try:
+        state = client.get("/state")
+        if isinstance(state, dict) and "device_id" in state:
+            if show_panel:
+                try:
+                    sig_file = get_data_dir() / "ui_show.signal"
+                    sig_file.write_text(f"devices:{time.time()}", encoding="utf-8")
+                except Exception:
+                    pass
+            return True
+    except Exception:
+        return False
+    return False
+
+
+def _status_notifier_ready() -> bool:
+    """Check whether a desktop StatusNotifierWatcher (AppIndicator/SNI tray) is up."""
+    gdbus = shutil.which("gdbus")
+    if gdbus:
+        try:
+            proc = subprocess.run(
+                [
+                    gdbus,
+                    "call",
+                    "--session",
+                    "--dest",
+                    "org.freedesktop.DBus",
+                    "--object-path",
+                    "/org/freedesktop/DBus",
+                    "--method",
+                    "org.freedesktop.DBus.NameHasOwner",
+                    "org.kde.StatusNotifierWatcher",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            if proc.returncode == 0 and "true" in proc.stdout.lower():
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def _wait_for_linux_desktop_tray(timeout: float = 12.0) -> None:
+    """On Linux boot autostart, wait briefly for the desktop panel/tray to initialize.
+
+    Prevents Cinnamon (Mint LMDE), XFCE, labwc/wf-panel-pi (RPi OS), and IceWM
+    from racing ahead of the system tray on login/reboot.
+    """
+    if platform.system() != "Linux":
+        return
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return
+
+    time.sleep(2.0)
+    deadline = time.monotonic() + max(0.0, timeout - 2.0)
+    while time.monotonic() < deadline:
+        if _status_notifier_ready():
+            time.sleep(1.0)
+            return
+        time.sleep(0.5)
 
 
 def main() -> None:
@@ -55,6 +155,11 @@ def main() -> None:
         help="Run without GUI tray (ideal for headless Raspberry Pi Zero W / Zero 2 W)",
     )
     parser.add_argument(
+        "--autostart",
+        action="store_true",
+        help="Wait briefly for desktop tray readiness on OS login/reboot",
+    )
+    parser.add_argument(
         "--version",
         action="version",
         version=f"{APP_NAME} Agent v{__version__} ({RELEASE_DATE}) by {APP_AUTHOR}",
@@ -66,6 +171,13 @@ def main() -> None:
         print(f"IO configured for device: {cfg.device_name} (ID: {cfg.device_id})")
         sys.exit(0)
 
+    # Prevent duplicate tray icons if IO Agent is already running
+    if _is_already_running(show_panel=(args.show or not (args.autostart or args.headless))):
+        sys.exit(0)
+
+    if args.autostart and not args.headless:
+        _wait_for_linux_desktop_tray()
+
     # Import tray/pystray only AFTER argparse so GTK/X11 cannot strip flags like --name from sys.argv
     from io_agent.tray import IOTrayRunner
 
@@ -74,4 +186,10 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as exc:
+        _log_crash(exc)
+        raise

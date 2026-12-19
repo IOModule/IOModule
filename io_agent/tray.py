@@ -102,6 +102,7 @@ def _patch_pystray_gtk() -> None:
 
 
 pystray = None
+_PYSTRAY_IMPORT_ERROR: Optional[str] = None
 if _has_gui_display():
     if _is_xembed_wm() and not os.environ.get("PYSTRAY_BACKEND"):
         os.environ["PYSTRAY_BACKEND"] = "gtk"
@@ -111,7 +112,8 @@ if _has_gui_display():
         pystray = _pystray
         if getattr(pystray.Icon, "__module__", "") == "pystray._gtk":
             _patch_pystray_gtk()
-    except Exception:
+    except Exception as exc:
+        _PYSTRAY_IMPORT_ERROR = f"{type(exc).__name__}: {exc}"
         pystray = None
 
 logger = logging.getLogger("io_agent.tray")
@@ -318,9 +320,15 @@ class IOTrayRunner:
                 pass
 
         if self.headless:
+            reason = (
+                f" (pystray unavailable: {_PYSTRAY_IMPORT_ERROR})"
+                if _PYSTRAY_IMPORT_ERROR
+                else ""
+            )
             logger.info(
-                "IO Agent '%s' running in headless mode (File Share port %s).",
+                "IO Agent '%s' running in headless mode%s (File Share port %s).",
                 self.config.device_name,
+                reason,
                 self.agent.active_file_share_port,
             )
             try:
@@ -329,6 +337,14 @@ class IOTrayRunner:
             finally:
                 self.agent.stop()
             return
+
+        backend_mod = getattr(pystray.Icon, "__module__", "unknown")
+        logger.info(
+            "IO Agent '%s' starting GUI tray via %s (File Share port %s).",
+            self.config.device_name,
+            backend_mod,
+            self.agent.active_file_share_port,
+        )
 
         # Start the background UI helper process so toasts & panel open near the clock instantly
         self._spawn_ui_process(start_visible=open_panel_on_start, initial_tab="devices")

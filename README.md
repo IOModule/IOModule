@@ -133,5 +133,5 @@ CLI flags (`IO` or `python io_launcher.py`):
 ## About
 
 **IO Multi-Platform Agent** — Created by **nelhorr**  
-Version: **v1.0.2** • Release Date: **2026-12-18**  
+Version: **v1.0.3** • Release Date: **2026-12-19**  
 Repository: **`https://github.com/IOModule/IOModule`**

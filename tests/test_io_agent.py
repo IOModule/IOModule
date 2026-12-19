@@ -216,8 +216,8 @@ class TestIOModule(unittest.TestCase):
             self.assertTrue(snap["firebase_connected"])
             self.assertEqual(snap["online_count"], 1)
             self.assertEqual(snap["author"], "nelhorr")
-            self.assertEqual(snap["version"], "1.0.2")
-            self.assertEqual(snap["release_date"], "2026-12-18")
+            self.assertEqual(snap["version"], "1.0.3")
+            self.assertEqual(snap["release_date"], "2026-12-19")
             self.assertEqual(snap["retention_days"], 30)
             self.assertEqual(agent.get_tray_state(), "online")
 
@@ -361,6 +361,38 @@ class TestIOModule(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             cfg = IOConfig.load(Path(tmp) / "config.json")
             self.assertEqual(cfg.device_name, "TestRPi4")
+
+    def test_launcher_crash_log_and_single_instance_guard(self) -> None:
+        import io_launcher
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_home = os.environ.get("IO_AGENT_HOME")
+            os.environ["IO_AGENT_HOME"] = tmp
+            try:
+                # 1. Crash log persists exception details
+                try:
+                    raise RuntimeError("boom-test-error")
+                except RuntimeError as exc:
+                    io_launcher._log_crash(exc)
+                crash_text = (Path(tmp) / "crash.log").read_text(encoding="utf-8")
+                self.assertIn("boom-test-error", crash_text)
+
+                # 2. Single-instance guard detects live IPC server and raises ui_show.signal
+                self.assertFalse(io_launcher._is_already_running(show_panel=False))
+                srv = IPCServer(lambda path, body: {"device_id": "abc123"})
+                srv.start()
+                try:
+                    self.assertTrue(io_launcher._is_already_running(show_panel=True))
+                    sig = Path(tmp) / "ui_show.signal"
+                    self.assertTrue(sig.exists())
+                    self.assertTrue(sig.read_text(encoding="utf-8").startswith("devices:"))
+                finally:
+                    srv.stop()
+            finally:
+                if old_home is None:
+                    os.environ.pop("IO_AGENT_HOME", None)
+                else:
+                    os.environ["IO_AGENT_HOME"] = old_home
 
 
 if __name__ == "__main__":

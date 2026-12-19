@@ -3,8 +3,8 @@
 APP_NAME = "IO"
 APP_TITLE = "IO Multi-Platform Agent"
 APP_AUTHOR = "nelhorr"
-__version__ = "1.0.2"
-RELEASE_DATE = "2026-12-18"
+__version__ = "1.0.3"
+RELEASE_DATE = "2026-12-19"
 
 GITHUB_OWNER = "IOModule"
 GITHUB_REPO_NAME = "IOModule"
